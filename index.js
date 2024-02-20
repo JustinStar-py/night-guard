@@ -1,15 +1,17 @@
 require('dotenv').config();
 const { Telegraf } = require('telegraf');
+const query = require('./query.json');
 const cron = require('node-cron');
 const moment = require('moment-timezone');
 const fs = require('fs')
+const { handleChatGPT } = require('./chatGPT');
 
 const BOT_TOKEN = '6259088255:AAEsZqdqQ3kYk4He45tg4HKruxDqCKxFjs4'; // Replace with your Telegram bot token
+// const CHANNEL_ID = '@NOFap_Power'; // Replace with your channel ID or chat ID
 const CHANNEL_ID = '@nofap_test'; // Replace with your channel ID or chat ID
 
 const bot = new Telegraf(BOT_TOKEN);
 
-// Message for start command
 bot.start((ctx) => {  
     ctx.reply(
       'سلام به ربات ما خوش اومدی', 
@@ -19,42 +21,65 @@ bot.start((ctx) => {
     );
   });
 
-// Function to send a message at a specific time
-const sendMessage = (text, type) => {
-   if (type === 'text') {
-    bot.telegram.sendMessage(CHANNEL_ID, text)
+const sendMessage = async (prompt) => {
+    const messageFromGPT = await handleChatGPT(prompt);
+    await bot.telegram.sendMessage(CHANNEL_ID, messageFromGPT, { parse_mode: 'HTML' })
     .then((message) => {
-      console.log('Message sent:', message.text);
+      console.log('Message sent:', message);
     })
     .catch((err) => {
       console.error('Error sending message:', err);
     });
-  } else {
-    bot.telegram.sendVideo(CHANNEL_ID,fs.readFileSync('./nofap.mp4'))
-    .then((message) => {
-        console.log('Message sent:', message.text);
+};
+
+const sendContent = async (prompt) => {
+  // Get the current day of the month in Iran's timezone
+  const dayOfMonth = moment().tz('Asia/Tehran').date();
+
+  // Access the corresponding object from the query array
+  const content = query[dayOfMonth - 1]; // Arrays are 0-indexed, days are 1-indexed
+  
+  if (content) {
+    const morningMessage = await handleChatGPT(prompt);
+    // Modify the text to include HTML tags
+    const textQuery = `<b>${morningMessage}</b>\n
+<b><pre>🌱 نشانی آیه: ${content.name} </pre>
+🫀 ${content.description} \n\n
+@NOFap_Power</b>`;
+
+    // Send the video with caption (description)
+    bot.telegram.sendVideo(CHANNEL_ID, { source: content.path }, { caption: textQuery, parse_mode: 'HTML' })
+      .then((message) => {
+        console.log('Video sent:', message.video.file_name);
       })
       .catch((err) => {
-        console.error('Error sending message:', err);
+        console.error('Error sending video:', err);
       });
+  } else {
+    console.error('No content found for today.');
   }
 };
 
-// Schedule a job for 8:30 AM Iran time
-cron.schedule('30 8 * * *', () => {
-        const currentTime = moment().tz('Asia/Tehran').format('HH:mm');
+cron.schedule('50 16 * * *', () => {
+    const currentTime = moment().tz('Asia/Tehran').format('HH:mm');
     console.log(`It's ${currentTime} in Iran, sending morning message.`);
-    sendMessage('Good morning!'); // Replace with your morning message
+    sendContent('Crafting a captivating caption for a cheerful morning greeting with a sprinkle of emojis in native persian language, no need translate or use any english word');
   }, {
         scheduled: true,
     timezone: "Asia/Tehran"
   });
   
-// Schedule a job for 4:00 PM Iran time
-cron.schedule('0 16 * * *', () => {
+cron.schedule('00 11 * * *', () => {
   const currentTime = moment().tz('Asia/Tehran').format('HH:mm');
   console.log(`It's ${currentTime} in Iran, sending afternoon message.`);
-  sendMessage('Good afternoon!'); // Replace with your afternoon message
+
+  sendMessage(`Write 2 verses in persian as Hafez or Saadi or Ferdowsi or any other persian poem you know and put a # for good night when all poems finished in the end of caption, this text you give me is for the late night post. Don't forget to use emojis
+  dont use any english word in your caption, caption is like 
+  
+  --------   --------
+  --------   --------
+  
+  #......`); // Replace with your afternoon message
 }, {
   scheduled: true,
   timezone: "Asia/Tehran"
