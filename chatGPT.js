@@ -2,22 +2,26 @@ require('dotenv').config();
 const axios = require('axios');
 
 let options = {
-  method: 'GET',
-  url: 'https://chat-gpt-ai-bot.p.rapidapi.com/GenerateAIWritter',
-  params: {
-    prompt: 'write 2 lines of sentece in persian language, for good morning caption with emojis'
-  },
+  method: 'POST',
+  url: 'https://chatgpt-api8.p.rapidapi.com/',
   headers: {
-    'X-RapidAPI-Key': process.env.API_KEY,
-    'X-RapidAPI-Host': 'chat-gpt-ai-bot.p.rapidapi.com'
-  }
+    'content-type': 'application/json',
+    'X-RapidAPI-Key': process.env.RAPID_API_KEY,
+    'X-RapidAPI-Host': 'chatgpt-api8.p.rapidapi.com'
+  },
+  data: [
+    {
+      content: 'who won the super bowl 2019?',
+      role: 'user'
+    }
+  ]
 };
 
 const handleChatGPT = async (prompt) => {
-    options.params.prompt = prompt;
+    options.data[0].content = prompt;
     try {
         const response = await axios.request(options);
-        return response.data;
+        return response.data.text;
     } catch (error) {
         console.error(error);
     }

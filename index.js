@@ -6,9 +6,9 @@ const moment = require('moment-timezone');
 const fs = require('fs')
 const { handleChatGPT } = require('./chatGPT');
 
-const BOT_TOKEN = '6259088255:AAEsZqdqQ3kYk4He45tg4HKruxDqCKxFjs4'; // Replace with your Telegram bot token
-// const CHANNEL_ID = '@NOFap_Power'; // Replace with your channel ID or chat ID
-const CHANNEL_ID = '@nofap_test'; // Replace with your channel ID or chat ID
+const BOT_TOKEN = process.env.BOT_TOKEN; // Replace with your Telegram bot token
+const CHANNEL_ID = '@NOFap_Power'; // Replace with your channel ID or chat ID
+// const CHANNEL_ID = '@nofap_test'; // Replace with your channel ID or chat ID
 
 const bot = new Telegraf(BOT_TOKEN);
 
@@ -60,16 +60,16 @@ const sendContent = async (prompt) => {
   }
 };
 
-cron.schedule('50 16 * * *', () => {
+cron.schedule('00 9 * * *', () => {
     const currentTime = moment().tz('Asia/Tehran').format('HH:mm');
     console.log(`It's ${currentTime} in Iran, sending morning message.`);
-    sendContent('Crafting a captivating caption for a cheerful morning greeting with a sprinkle of emojis in native persian language, no need translate or use any english word');
+    sendContent('Crafting a captivating caption for a cheerful morning greeting with a sprinkle of emojis in native persian language, more than 3 words, no need translate or use any english word');
   }, {
         scheduled: true,
     timezone: "Asia/Tehran"
   });
   
-cron.schedule('00 11 * * *', () => {
+cron.schedule('00 23 * * *', () => {
   const currentTime = moment().tz('Asia/Tehran').format('HH:mm');
   console.log(`It's ${currentTime} in Iran, sending afternoon message.`);
 
