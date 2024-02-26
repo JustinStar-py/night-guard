@@ -7,8 +7,8 @@ const fs = require('fs')
 const { handleChatGPT } = require('./chatGPT');
 
 const BOT_TOKEN = process.env.BOT_TOKEN; // Replace with your Telegram bot token
-const CHANNEL_ID = '@NOFap_Power'; // Replace with your channel ID or chat ID
-// const CHANNEL_ID = '@nofap_test'; // Replace with your channel ID or chat ID
+// const CHANNEL_ID = '@NOFap_Power'; // Replace with your channel ID or chat ID
+const CHANNEL_ID = '@nofap_test'; // Replace with your channel ID or chat ID
 
 const bot = new Telegraf(BOT_TOKEN);
 
@@ -41,6 +41,7 @@ const sendContent = async (prompt) => {
   
   if (content) {
     const morningMessage = await handleChatGPT(prompt);
+
     // Modify the text to include HTML tags
     const textQuery = `<b>${morningMessage}</b>\n
 <b><pre>🌱 نشانی آیه: ${content.name} </pre>
@@ -63,7 +64,7 @@ const sendContent = async (prompt) => {
 cron.schedule('00 9 * * *', () => {
     const currentTime = moment().tz('Asia/Tehran').format('HH:mm');
     console.log(`It's ${currentTime} in Iran, sending morning message.`);
-    sendContent('Crafting a captivating caption for a cheerful morning greeting with a sprinkle of emojis in native persian language, more than 3 words, no need translate or use any english word');
+    sendContent('Crafting a captivating caption for a cheerful morning greeting with a sprinkle of emojis in native persian language, more than 4 or 5 words, no need translate or use any english word');
   }, {
         scheduled: true,
     timezone: "Asia/Tehran"
