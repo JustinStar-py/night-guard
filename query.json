@@ -1,162 +1,302 @@
 [
   {
-    "name": "آیه ۱۲ سوره ابراهیم",
+    "name": "سوره ابراهیم آیه ۱۲",
     "path": "quran/12-ebrahim.MP4",
-    "description": "🫀  سیم ثانیه وقتتو بیشتر نمیگیره ها :)"
+    "description": "🌌 عجب حاجی عجب"
   },
   {
-    "name": "آیه ۸۱ سوره آل عمران",
-    "path": "quran/al-emran-81.mp4",
+    "name": "سور اَحزاب آیه ۲۱",
+    "path": "quran/Ahzab-21.MP4",
+    "description": ""
+  },
+  {
+    "name": "سوره آل عمران آیه ۱۹۰",
+    "path": "quran/Alemran-190.MP4",
+    "description": ""
+  },
+  {
+    "name": "سوره اَنعام آیه ۱۵",
+    "path": "quran/Anaam-15.MP4",
+    "description": ""
+  },
+  {
+    "name": "سوره اَنبیا آیه ۸۸",
+    "path": "quran/Anbia-88.MP4",
+    "description": ""
+  },
+  {
+    "name": "سوره بَقره آیه ۱۵۵",
+    "path": "quran/Baghare-155.MP4",
+    "description": "🌌 عجب حاجی عجب"
+  },
+  {
+    "name": "سوره بَقره آیه ۱۷۷",
+    "path": "quran/Baghare-177.MP4",
+    "description": "🌌 عجب حاجی عجب"
+  },
+  {
+    "name": "سوره بَقره آیه ۱۸۵",
+    "path": "quran/Baghare-185.MP4",
+    "description": ""
+  },
+  {
+    "name": "سوره بَقره آیه ۲۰۱",
+    "path": "quran/Baghare-201.MP4",
     "description": "🌱 یاعلی استارتشو بزن"
   },
   {
-    "name": "آیه ۱۹۳ سوره آل عمران",
+    "name": "سوره فَتح آیه ۷ و ۸ و ۹",
+    "path": "quran/Fatth-7-8-9.MP4",
+    "description": ""
+  },
+  {
+    "name": "سوره فُرقان آیه ۷۵",
+    "path": "quran/Forghan-75.MP4",
+    "description": ""
+  },
+  {
+    "name": "سوره قلم آیه یک تا ۱۳",
+    "path": "quran/Ghalam-1---13.MP4",
+    "description": "🌱 یاعلی استارتشو بزن"
+  },
+  {
+    "name": "سوره غاشیه آیه ۱۷ تا ۲۲",
+    "path": "quran/Ghashie-17-18-19-20-21-22.MP4",
+    "description": ""
+  },
+  {
+    "name": "سوره قِصاص آیه ۵۶",
+    "path": "quran/Ghesas-56.MP4",
+    "description": ""
+  },
+  {
+    "name": "سوره قِصاص آیه ۷۹ و ۸۰ و ۸۱",
+    "path": "quran/Ghesas-79-80-81.MP4",
+    "description": "✨ آرامشه ها :D"
+  },
+  {
+    "name": "سوره حَدید آیه ۲۳",
+    "path": "quran/Hadid-23.MP4",
+    "description": ""
+  },
+  {
+    "name": "سوره حَشْر آیه ۱۸",
+    "path": "quran/Hashr-18.MP4",
+    "description": ""
+  },
+  {
+    "name": "سوره حِجْر آیه ۱۴",
+    "path": "quran/Hojar-14.MP4",
+    "description": "🌌 عجب حاجی عجب"
+  },
+  {
+    "name": "سوره هود آیه ۱۱۵ و ۱۱۴",
+    "path": "quran/Hood-115-114.MP4",
+    "description": ""
+  },
+  {
+    "name": "سوره مومنون آیه ۸۴ و ۸۵ و ۸۶ و ۸۷",
+    "path": "quran/Momenon-84-85-86-87.MP4",
+    "description": ""
+  },
+  {
+    "name": "سوره نحل آیه ۱۲۷ و ۱۲۸",
+    "path": "quran/Nahl-127-128.MP4",
+    "description": "🌌 عجب حاجی عجب"
+  },
+  {
+    "name": "سوره نمل آیه ۵۹",
+    "path": "quran/Naml-59.MP4",
+    "description": "🌌 عجب حاجی عجب"
+  },
+  {
+    "name": "سوره سجده آیه ۱۷",
+    "path": "quran/Sejde-17.MP4",
+    "description": "🌱 یاعلی استارتشو بزن"
+  },
+  {
+    "name": "سوره شورا آیه ۱۹",
+    "path": "quran/Shora-19.MP4",
+    "description": ""
+  },
+  {
+    "name": "سوره شورا آیه ۸۳",
+    "path": "quran/Shora-83.MP4",
+    "description": "🌌 عجب حاجی عجب"
+  },
+  {
+    "name": "سوره طه آیه ۱۱۲",
+    "path": "quran/Taha-112.MP4",
+    "description": ""
+  },
+  {
+    "name": "سوره طلاق آیه ۷",
+    "path": "quran/Talagh-7.MP4",
+    "description": ""
+  },
+  {
+    "name": "سوره زخوف آیه ۶۷ و ۶۸",
+    "path": "quran/Zokhrof-67-68.MP4",
+    "description": ""
+  },
+  {
+    "name": "سوره زمر آیه ۵۳",
+    "path": "quran/Zomor-53.MP4",
+    "description": ""
+  },
+  {
+    "name": "سوره آل عمران آیه ۸۱",
+    "path": "quran/al-emran-81.mp4",
+    "description": ""
+  },
+  {
+    "name": "سوره آل عمران آیه ۱۹۳",
     "path": "quran/alemran-193.mp4",
     "description": ""
   },
   {
-    "name": "آیه ۵ و ۶ سوره آل عمران",
+    "name": "سوره آل عمران آیه ۵ و ۶",
     "path": "quran/alemran-5-6.MP4",
-    "description": ""
+    "description": "🫀  سیم ثانیه وقتتو بیشتر نمیگیره ها :)"
   },
   {
-    "name": "آیه ۸ و ۹ سوره آل عمران",
+    "name": "سوره آل عمران آیه ۸ و ۹",
     "path": "quran/alemran-8-9.mp4",
-    "description": "✨ آرامشه ها :D"
-  },
-  {
-    "name": "آیه ۱۹ و ۲۰ سوره آل عمران",
-    "path": "quran/alrahman-19-20.mp4",
     "description": ""
   },
   {
-    "name": "آیه ۳۲ سوره انعام",
-    "path": "quran/anam-32.mp4",
-    "description": "✨ آرامشه ها :D"
+    "name": "سوره الرحمن آیه ۱۹ و ۲۰",
+    "path": "quran/alrahman-19-20.mp4",
+    "description": "🌌 عجب حاجی عجب"
   },
   {
-    "name": "آیه ۱۰ سوره عنکبوت",
+    "name": "سوره انعام آیه ۳۲",
+    "path": "quran/anam-32.mp4",
+    "description": "🫀  سیم ثانیه وقتتو بیشتر نمیگیره ها :)"
+  },
+  {
+    "name": "سوره عنکبوت آیه ۱۰",
     "path": "quran/ankabout-10.mp4",
     "description": ""
   },
   {
-    "name": "آیه ۶۴ سوره عنکبوت",
+    "name": "سوره عنکبوت آیه ۶۴",
     "path": "quran/ankabout-64.mp4",
-    "description": "✨ آرامشه ها :D"
+    "description": "🫀  سیم ثانیه وقتتو بیشتر نمیگیره ها :)"
   },
   {
     "name": "آیت الکرسی",
     "path": "quran/ayatalkorsi.mp4",
-    "description": "🌌 عجب حاجی عجب"
+    "description": ""
   },
   {
-    "name": "آیه ۲۵۰ سوره بقره",
+    "name": "سوره بقره آیه ۲۵۰",
     "path": "quran/baghare-250.mp4",
-    "description": "✨ آرامشه ها :D"
+    "description": "🌱 یاعلی استارتشو بزن"
   },
   {
-    "name": "آیه ۱۲ سوره ابراهیم",
+    "name": "سوره ابراهیم آیه ۱۲",
     "path": "quran/ebrahim-12.mp4",
-    "description": "🌱 یاعلی استارتشو بزن"
+    "description": ""
   },
   {
     "name": "سوره اخلاص",
     "path": "quran/ekhlas.mp4",
-    "description": "🫀  سیم ثانیه وقتتو بیشتر نمیگیره ها :)"
+    "description": ""
   },
   {
-    "name": "آیه ۴۶ سوره انفال",
+    "name": "سوره انفال آیه ۴۶",
     "path": "quran/enfal-46.mp4",
     "description": ""
   },
   {
-    "name": "آیه ۷۷ سوره الرحمان",
-    "path": "quran/fabe-aye-ala.MP4",
+    "name": "سوره فاتر آیه ۵۳",
+    "path": "quran/fater-53.mp4",
     "description": ""
   },
   {
-    "name": "آیه ۵۳ سوره فاطر",
-    "path": "quran/fater-53.mp4",
-    "description": "✨ آرامشه ها :D"
-  },
-  {
-    "name": "آیه ۴ سوره فتح",
+    "name": "سوره فتح آیه ۴",
     "path": "quran/fath-4.mp4",
-    "description": "🌱 یاعلی استارتشو بزن"
+    "description": ""
   },
   {
-    "name": "آیه ۶۰ سوره غافر",
+    "name": "سوره غافر آیه ۶۰",
     "path": "quran/ghafer-60.mp4",
     "description": ""
   },
   {
-    "name": "آیه ۴۹ سوره حجر",
+    "name": "سوره حاجر آیه ۴۹",
     "path": "quran/hajer-49.mp4",
     "description": ""
   },
   {
-    "name": "آیه ۲۳ سوره حشر",
+    "name": "سوره هاشر آیه ۲۳",
     "path": "quran/hasher-23.mp4",
     "description": ""
   },
   {
-    "name": "آیه ۱۱۵ سوره هود",
+    "name": "سوره هود آیه ۱۱۵",
     "path": "quran/hood-115.mp4",
-    "description": ""
+    "description": "🫀  سیم ثانیه وقتتو بیشتر نمیگیره ها :)"
   },
   {
-    "name": "آیه ۶۵ سوره مریم",
+    "name": "سوره مریم آیه ۶۵",
     "path": "quran/maryam-65.mp4",
     "description": ""
   },
   {
-    "name": "آیه ۴ سوره ممتحنه",
-    "path": "quran/momtahane-4.mp4",
-    "description": "🌌 عجب حاجی عجب"
+    "name": "سوره مومنون آیه ۱۱۱",
+    "path": "quran/momenon-111.MP4",
+    "description": "✨ آرامشه ها :D"
   },
   {
-    "name": "آیه ۳۱ سوره نور",
-    "path": "quran/nour-31.mp4",
+    "name": "سوره مومنون آیه ۶۰ و ۶۱",
+    "path": "quran/momenon-61-60.MP4",
+    "description": "✨ آرامشه ها :D"
+  },
+  {
+    "name": "سوره ممتحنه آیه ۴",
+    "path": "quran/momtahane-4.mp4",
     "description": ""
   },
   {
-    "name": "آیه ۱۴ و ۱۵ سوره طه",
+    "name": "سوره نور آیه ۳۱",
+    "path": "quran/nour-31.mp4",
+    "description": "🫀  سیم ثانیه وقتتو بیشتر نمیگیره ها :)"
+  },
+  {
+    "name": "سوره طه آیه ۱۴ و ۱۵",
     "path": "quran/ta-14-15.MP4",
     "description": ""
   },
   {
-    "name": "آیه ۲۵ و ۲۶ و ۲۷ سوره طه",
+    "name": "سوره طه آیه ۲۵ و ۲۶ و ۲۷",
     "path": "quran/ta-25-26-27.MP4",
-    "description": "🫀  سیم ثانیه وقتتو بیشتر نمیگیره ها :)"
+    "description": "🌌 عجب حاجی عجب"
   },
   {
-    "name": "آیه نامعلوم | سوره طه",
-    "path": "quran/taha.MP4",
-    "description": ""
-  },
-  {
-    "name": "آیه ۱۰۷ سوره یونس",
+    "name": "سوره یونس آیه ۱۰۷",
     "path": "quran/younes-107.mp4",
     "description": ""
   },
   {
-    "name": "آیه ۸۶ سوره یوسف",
+    "name": "سوره یوسف آیه ۸۶",
     "path": "quran/yousof-86.mp4",
-    "description": ""
-  },
-  {
-    "name": "آیه ۹۰ سوره یوسف",
-    "path": "quran/yousof-90.mp4",
     "description": "🌱 یاعلی استارتشو بزن"
   },
   {
-    "name": "آیه ۵۶ سوره زاریا",
-    "path": "quran/zaria-56.mp4",
-    "description": "🌌 عجب حاجی عجب"
+    "name": "سوره یوسف آیه ۹۰",
+    "path": "quran/yousof-90.mp4",
+    "description": ""
   },
   {
-    "name": "آیه ۱۰ سوره زمر",
-    "path": "quran/zomor-10.mp4",
+    "name": "سوره زاریا آیه ۵۶",
+    "path": "quran/zaria-56.mp4",
     "description": ""
+  },
+  {
+    "name": "سوره زمر آیه ۱۰",
+    "path": "quran/zomor-10.mp4",
+    "description": "✨ آرامشه ها :D"
   }
 ]

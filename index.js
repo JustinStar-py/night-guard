@@ -8,7 +8,8 @@ const { handleChatGPT } = require('./chatGPT');
 
 const BOT_TOKEN = process.env.BOT_TOKEN; // Replace with your Telegram bot token
 // const CHANNEL_ID = '@NOFap_Power'; // Replace with your channel ID or chat ID
-const CHANNEL_ID = '@nofap_test'; // Replace with your channel ID or chat ID
+// const CHANNEL_ID = '@nofap_test'; // Replace with your channel ID or chat ID
+const CHANNEL_ID_ARRAY = ['@nofap_power'];
 
 const bot = new Telegraf(BOT_TOKEN);
 
@@ -32,12 +33,16 @@ const sendMessage = async (prompt) => {
     });
 };
 
+function randomNum(min,max) {
+  return Math.floor((Math.random())*(max-min+1))+min;
+ }
+
 const sendContent = async (prompt) => {
   // Get the current day of the month in Iran's timezone
   const dayOfMonth = moment().tz('Asia/Tehran').date();
 
   // Access the corresponding object from the query array
-  const content = query[dayOfMonth - 1]; // Arrays are 0-indexed, days are 1-indexed
+  const content = query[(dayOfMonth === 31 ? 30 : dayOfMonth) * randomNum(1,2) - 1]; // Arrays are 0-indexed, days are 1-indexed
   
   if (content) {
     const morningMessage = await handleChatGPT(prompt);
@@ -48,6 +53,8 @@ const sendContent = async (prompt) => {
 🫀 ${content.description} \n\n
 @NOFap_Power</b>`;
 
+  
+  for (const CHANNEL_ID of CHANNEL_ID_ARRAY) {
     // Send the video with caption (description)
     bot.telegram.sendVideo(CHANNEL_ID, { source: content.path }, { caption: textQuery, parse_mode: 'HTML' })
       .then((message) => {
@@ -56,19 +63,20 @@ const sendContent = async (prompt) => {
       .catch((err) => {
         console.error('Error sending video:', err);
       });
+    }
   } else {
     console.error('No content found for today.');
   }
 };
 
-cron.schedule('00 9 * * *', () => {
+cron.schedule('00 09 * * *', () => {
     const currentTime = moment().tz('Asia/Tehran').format('HH:mm');
     console.log(`It's ${currentTime} in Iran, sending morning message.`);
     sendContent('Crafting a captivating caption for a cheerful morning greeting with a sprinkle of emojis in native persian language, more than 4 or 5 words, no need translate or use any english word');
   }, {
         scheduled: true,
     timezone: "Asia/Tehran"
-  });
+});
   
 cron.schedule('00 23 * * *', () => {
   const currentTime = moment().tz('Asia/Tehran').format('HH:mm');
@@ -80,7 +88,7 @@ cron.schedule('00 23 * * *', () => {
   --------   --------
   --------   --------
   
-  #......`); // Replace with your afternoon message
+  #(Persian Goodnight)`); // Replace with your afternoon message
 }, {
   scheduled: true,
   timezone: "Asia/Tehran"
