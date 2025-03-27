@@ -8,7 +8,6 @@ const { handleChatGPT } = require('./chatGPT');
 
 const BOT_TOKEN = process.env.BOT_TOKEN; // Replace with your Telegram bot token
 const CHANNEL_ID = '@NOFap_Power'; // Replace with your channel ID or chat ID
-// const CHANNEL_ID = '@nofap_test'; // Replace with your channel ID or chat ID
 const CHANNEL_ID_ARRAY = ['@nofap_power'];
 let NUMBERS = {
    hadis: 1,
@@ -54,7 +53,8 @@ const sendQuranContent = async (prompt) => {
     // Modify the text to include HTML tags
     const textQuery = `<b>${morningMessage}</b>\n
 <b><pre>🌱 نشانی آیه: ${content.name} </pre>\n
-<span class="tg-spoiler">✨ ترجمه آیات: ${content.description} </span>\n\n
+<span class="tg-spoiler">✨ ترجمه آیات: 
+${content.description} </span>\n\n
 @NOFap_Power</b>`;
 
   
@@ -113,7 +113,7 @@ cron.schedule('30 22 * * *', () => {
   const currentTime = moment().tz('Asia/Tehran').format('HH:mm');
   console.log(`It's ${currentTime} in Iran, sending night message.`);
 
-  sendHadisContent(`Write a caption for a good night greeting with no sprinkle of emojis in farsi lan more than 4 or 5 words, no need translate or use any english word`); // Replace with your afternoon message
+  sendHadisContent(`Write a caption for a good night telegram post in persian language, more than 4 or 5 words, no need translate or use any english word`); // Replace with your afternoon message
 }, {
   scheduled: true,
   timezone: "Asia/Tehran"
