@@ -1,1 +1,49 @@
-# nofap-bot
+# محافظ یزد — Yazd Guard
+
+اپلیکیشن اندروید با Kotlin برای محدودسازی گوشی، قفل خواب شبانه، مدیریت دسترسی اپ‌ها و پنجره ظهر یزد.
+
+> **نسخه آزمایشی:** پیش از فعال‌سازی Device Owner روی گوشی اصلی، تماس اضطراری، صفحه تماس، مسیر بازیابی و سازگاری با POCO C75 / HyperOS 3 باید روی دستگاه آزمایشی بررسی شود. این پروژه هنوز از نظر ضد‌دورزدن تأیید نشده است.
+
+## ساخت APK با GitHub Actions
+
+[![Build Android APK](https://img.shields.io/badge/Build-Android_APK-238636?logo=githubactions&logoColor=white)](../../actions/workflows/yazd-guard-build.yml)
+
+**[▶ ساخت APK با GitHub Actions](../../actions/workflows/yazd-guard-build.yml)**
+
+1. در GitHub وارد تب **Actions** شو.
+2. گردش‌کار **Build Yazd Guard APK** را انتخاب کن.
+3. **Run workflow** → **Run workflow** را بزن.
+4. پس از موفقیت، از **Artifacts → yazd-guard-debug-apk** خروجی ZIP را دریافت کن؛ فایل نصب داخل آن `app-debug.apk` است.
+
+برای ساخت فایل APK روی کامپیوتر خودت، Android Studio لازم نیست؛ GitHub Actions ابزارهای اندروید را روی سرور نصب می‌کند.
+
+## امکانات
+
+- قفل خواب ۲۳ تا ۰۵ و محدودسازی روزانه اپلیکیشن‌های انتخابی
+- پنجره مدیریت ۳۰ دقیقه قبل تا ۳۰ دقیقه بعد از اذان ظهر یزد
+- رمز ثابت فرد مورد اعتماد با توقف ۴۸ ساعته محدودیت‌ها (بدون تمدید در طول دوره)
+- رابط فارسی با دکمه ورود به صفحه مجوز Device Admin، مجوز پیامک، ساعت دقیق و باتری
+- مدیریت سخت‌گیرانه اختیاری با Device Owner و Lock Task (پس از راه‌اندازی ویژه و تست)
+
+## ساختار
+
+- `app/`: سورس Kotlin و منابع اندروید
+- `tests/`: تست‌های منطق قوانین
+- `docs/`: توضیحات ایمنی و آزمون‌ها
+- `.github/workflows/yazd-guard-build.yml`: ساخت APK
+- `gradle/` و فایل‌های `*.gradle.kts`: پیکربندی Gradle
+
+## مشخصات فنی
+
+Kotlin 2.1.20 | Android SDK 36 | Java 17 | Gradle 8.13
+
+Build task: `:app:assembleDebug` · خروجی: `app/build/outputs/apk/debug/app-debug.apk`
+
+## نکات مهم ایمنی
+
+- **Device Admin با Device Owner متفاوت است:** دکمه برنامه فقط مجوز Device Admin را درخواست می‌کند.
+- خاموش‌ماندن مطلق نمایشگر با کلید فیزیکی پاور توسط APK تضمین نمی‌شود.
+- محافظت در برابر Safe Mode، Recovery و Ultra Battery Saver روی این گوشی تضمین نشده است.
+- تماس‌های اضطراری باید حتی هنگام قفل یا خرابی برنامه قابل انجام باشند.
+- APK خروجی **Debug** است؛ برای انتشار عمومی باید نسخه Release را جداگانه امضا و تست کنی.
+
