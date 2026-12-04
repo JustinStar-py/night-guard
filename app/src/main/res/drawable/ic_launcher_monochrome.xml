@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Black monochrome shield and crescent moon for Android 13+ themed icons -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Shield outline so the solid black crescent remains visible inside -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#000000"
+        android:strokeWidth="2.5"
+        android:strokeLineJoin="round"
+        android:pathData="M54,24 L76,32 L76,54 C76,68 66,77 54,83 C42,77 32,68 32,54 L32,32 Z" />
+
+    <!-- Solid black crescent moon -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M51.44,43.01 A13,13 0 1,0 64.10,60.75 A11,11 0 0,1 51.44,43.01 Z" />
+</vector>

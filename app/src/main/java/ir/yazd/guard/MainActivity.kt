@@ -4,6 +4,8 @@ import android.Manifest
 import android.app.Activity
 import android.app.AlarmManager
 import android.app.AlertDialog
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Intent
@@ -15,6 +17,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.AlarmClock
 import android.provider.Settings
 import android.telephony.SmsManager
@@ -53,6 +56,10 @@ class MainActivity : Activity() {
     private var topInset = 0
     private var bottomInset = 0
 
+    // Tracks consecutive taps on the hidden Device Owner exit trigger
+    private var ownerExitTapCount = 0
+    private var ownerExitLastTapMs = 0L
+
     private val regularTypeface by lazy { Typeface.create("sans-serif", Typeface.NORMAL) }
     private val boldTypeface by lazy { Typeface.create("sans-serif-medium", Typeface.BOLD) }
 
@@ -70,7 +77,11 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 30) {
             window.setDecorFitsSystemWindows(false)
         }
+        createNotificationChannel()
         render()
+        if (savedInstanceState == null && showingNightScreen != true) {
+            requestNotificationPermissionIfNeeded()
+        }
     }
 
     override fun onResume() {
@@ -126,8 +137,46 @@ class MainActivity : Activity() {
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == REQ_SEND_SMS && isUiActive()) {
+        if ((requestCode == REQ_SEND_SMS || requestCode == REQ_POST_NOTIFICATIONS) && isUiActive()) {
             render()
+        }
+    }
+
+    // Registers the notification channel before any runtime permission request or notification post
+    private fun createNotificationChannel() {
+        val channel = NotificationChannel(
+            NOTIFICATION_CHANNEL_ID,
+            "وضعیت محافظ خواب شب",
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = "اعلان فعال بودن قفل شبانه و وضعیت سرویس پس‌زمینه"
+        }
+        getSystemService(NotificationManager::class.java)?.createNotificationChannel(channel)
+    }
+
+    private fun isNotificationPermissionGranted(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !isNotificationPermissionGranted() &&
+            GuardRuntime.isUserUnlocked(this)
+        ) {
+            requestPermissions(
+                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                REQ_POST_NOTIFICATIONS
+            )
+        }
+    }
+
+    private fun requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            requestPermissions(
+                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                REQ_POST_NOTIFICATIONS
+            )
         }
     }
 
@@ -414,7 +463,7 @@ class MainActivity : Activity() {
         }
         head.addView(brand, LinearLayout.LayoutParams(dp(51), dp(51)).apply { marginEnd = dp(12) })
         val names = vertical()
-        names.addView(text("محافظ یزد", 23f, INK, true))
+        names.addView(text("محافظ خواب شب", 23f, INK, true))
         names.addView(text("آرامش بیشتر، تمرکز بهتر", 12.5f, MUTED))
         head.addView(names, LinearLayout.LayoutParams(0, -2, 1f))
         head.addView(pill(if (controller.store.armed) "فعال" else "آزمایشی", controller.store.armed))
@@ -605,6 +654,7 @@ class MainActivity : Activity() {
             ?.isIgnoringBatteryOptimizations(packageName) == true
         val smsPermission = checkSelfPermission(Manifest.permission.SEND_SMS) ==
             PackageManager.PERMISSION_GRANTED
+        val notifPermission = isNotificationPermissionGranted()
 
         section("دسترسی‌های برنامه", "روی هر مورد بزن تا صفحه مربوط در گوشی باز شود")
         card {
@@ -671,6 +721,20 @@ class MainActivity : Activity() {
                 }
             }
             divider(this)
+            item(
+                this,
+                "◈",
+                "اجازه اعلان‌ها",
+                if (notifPermission) "فعال است" else "برای نمایش وضعیت قفل شبانه و سرویس پس‌زمینه",
+                if (notifPermission) "فعال ✓" else "اجازه"
+            ) {
+                if (notifPermission) {
+                    alert("اجازه اعلان‌ها فعال است.")
+                } else {
+                    requestNotificationPermission()
+                }
+            }
+            divider(this)
             item(this, "⚙", "صفحه اطلاعات برنامه", "مجوزها، باتری و تنظیمات پیشرفته", "تنظیمات") {
                 appInfo()
             }
@@ -685,6 +749,8 @@ class MainActivity : Activity() {
                     MUTED
                 )
             )
+            // Hidden 7-tap trigger for direct Device Owner exit behind trusted password
+            setOnClickListener { handleSecretOwnerExitTap() }
         }
     }
 
@@ -794,6 +860,125 @@ class MainActivity : Activity() {
 
     private fun explainOwner() {
         alert("حالت Device Owner را نمی‌شود مثل یک مجوز معمولی از داخل تنظیمات فعال کرد. این حالت هنگام راه‌اندازی ویژه یا پس از بازنشانی دستگاه تنظیم می‌شود. قبل از بازنشانی، از اطلاعات گوشی بکاپ بگیر و تماس اضطراری و بازیابی را آزمایش کن.")
+    }
+
+    // Detects 7 rapid taps on the permissions info card to unlock direct Device Owner removal
+    private fun handleSecretOwnerExitTap() {
+        val dpm = getSystemService(DevicePolicyManager::class.java)
+        if (dpm?.isDeviceOwnerApp(packageName) != true) {
+            ownerExitTapCount = 0
+            return
+        }
+        val now = SystemClock.elapsedRealtime()
+        if (now - ownerExitLastTapMs > SECRET_EXIT_TAP_WINDOW_MS) {
+            ownerExitTapCount = 1
+        } else {
+            ownerExitTapCount++
+        }
+        ownerExitLastTapMs = now
+        if (ownerExitTapCount >= SECRET_EXIT_REQUIRED_TAPS) {
+            ownerExitTapCount = 0
+            confirmSecretClearDeviceOwner()
+        }
+    }
+
+    // Password-protected direct escape hatch calling clearDeviceOwnerApp without factory reset
+    private fun confirmSecretClearDeviceOwner() {
+        val dpm = getSystemService(DevicePolicyManager::class.java)
+        if (dpm?.isDeviceOwnerApp(packageName) != true) {
+            alert("این برنامه در حالت Device Owner نیست.")
+            return
+        }
+        if (!GuardRuntime.isUserUnlocked(this)) {
+            alert("ابتدا قفل اولیه اندروید را باز کن.")
+            return
+        }
+        val secretStore = SecretStore(applicationContext)
+        if (secretStore.isConfigured()) {
+            val code = textInput("رمز فرد مورد اعتماد", password = true)
+            showDialog(
+                AlertDialog.Builder(this)
+                    .setTitle("خروج اضطراری از Device Owner")
+                    .setMessage("این اقدام بدون نیاز به فکتوری‌ریست، وضعیت Device Owner را مستقیماً لغو می‌کند. رمز فرد مورد اعتماد را وارد کن.")
+                    .setView(code)
+                    .setNegativeButton("انصراف", null)
+                    .setPositiveButton("لغو Device Owner") { _, _ ->
+                        val pw = code.text.toString().toCharArray()
+                        code.text.clear()
+                        runCatching { stopLockTask() }
+                        runPolicyTask(
+                            work = {
+                                try {
+                                    val store = SecretStore(applicationContext)
+                                    when {
+                                        store.isLockedOut() ->
+                                            "تلاش‌های ناموفق زیاد بوده است؛ یک ساعت دیگر امتحان کن."
+                                        store.verify(pw) -> clearDeviceOwnerDirectly(dpm)
+                                        else -> "رمز اشتباه است."
+                                    }
+                                } finally {
+                                    pw.fill('\u0000')
+                                }
+                            },
+                            onDone = { msg ->
+                                val latest = controller.snapshot(persistClock = false)
+                                render(latest)
+                                applyLockTaskState(latest)
+                                scheduleForegroundRefresh(latest)
+                                alert(msg)
+                            }
+                        )
+                    }
+            )
+        } else if (!controller.store.armed) {
+            // Fallback confirmation when Device Owner was provisioned before setting a trusted password
+            val confirmInput = textInput("عبارت «خروج» را وارد کن")
+            showDialog(
+                AlertDialog.Builder(this)
+                    .setTitle("خروج اضطراری از Device Owner")
+                    .setMessage("هنوز رمز فرد مورد اعتماد تعریف نشده است. برای لغو مستقیم Device Owner بدون فکتوری‌ریست، عبارت «خروج» را بنویس.")
+                    .setView(confirmInput)
+                    .setNegativeButton("انصراف", null)
+                    .setPositiveButton("لغو Device Owner") { _, _ ->
+                        val typed = confirmInput.text.toString().trim()
+                        confirmInput.text.clear()
+                        if (typed != "خروج") {
+                            alert("عبارت تأیید نادرست است.")
+                            return@setPositiveButton
+                        }
+                        runCatching { stopLockTask() }
+                        runPolicyTask(
+                            work = { clearDeviceOwnerDirectly(dpm) },
+                            onDone = { msg ->
+                                val latest = controller.snapshot(persistClock = false)
+                                render(latest)
+                                applyLockTaskState(latest)
+                                scheduleForegroundRefresh(latest)
+                                alert(msg)
+                            }
+                        )
+                    }
+            )
+        } else {
+            alert("رمز فرد مورد اعتماد تنظیم نشده است.")
+        }
+    }
+
+    private fun clearDeviceOwnerDirectly(dpm: DevicePolicyManager): String {
+        if (!dpm.isDeviceOwnerApp(packageName)) {
+            return "این برنامه در حالت Device Owner نیست."
+        }
+        @Suppress("DEPRECATION")
+        dpm.clearDeviceOwnerApp(packageName)
+        return if (!dpm.isDeviceOwnerApp(packageName)) {
+            runCatching {
+                controller.store.armed = false
+                PolicyScheduler.cancel(applicationContext)
+            }
+            "حالت Device Owner با موفقیت لغو شد. اکنون می‌توانید برنامه را بدون فکتوری‌ریست مدیریت یا حذف کنید."
+        } else {
+            "لغو حالت Device Owner در این دستگاه تأیید نشد."
+        }
     }
 
     private fun batterySettings() {
@@ -1182,6 +1367,10 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQ_SEND_SMS = 21
+        private const val REQ_POST_NOTIFICATIONS = 22
+        private const val NOTIFICATION_CHANNEL_ID = "night_sleep_guard_channel"
+        private const val SECRET_EXIT_REQUIRED_TAPS = 7
+        private const val SECRET_EXIT_TAP_WINDOW_MS = 3000L
 
         private val INK = Color.rgb(25, 36, 56)
         private val MUTED = Color.rgb(116, 129, 148)
