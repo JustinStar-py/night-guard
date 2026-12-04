@@ -4,102 +4,155 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.os.SystemClock
 import java.time.Instant
-import java.time.temporal.ChronoUnit
 
 /**
  * Direct-boot-safe metadata: NEVER store the recovery password here.
- * Commit state synchronously before scheduling actions or returning success to the UI.
+ * Critical state transitions commit synchronously before scheduling or returning success.
  */
 class GuardStore(context: Context) {
-    private val de = context.createDeviceProtectedStorageContext()
+    private val de = context.applicationContext.createDeviceProtectedStorageContext()
     private val prefs: SharedPreferences = de.getSharedPreferences("policy_metadata", Context.MODE_PRIVATE)
 
     var armed: Boolean
-        get() = prefs.getBoolean("armed", false)
-        set(value) { check(prefs.edit().putBoolean("armed", value).commit()) }
+        get() = prefs.getBoolean(KEY_ARMED, false)
+        set(value) = commitEdit { putBoolean(KEY_ARMED, value) }
 
     var everUsedRecovery: Boolean
-        get() = prefs.getBoolean("ever_used", false)
-        set(value) { check(prefs.edit().putBoolean("ever_used", value).commit()) }
+        get() = prefs.getBoolean(KEY_EVER_USED, false)
+        set(value) = commitEdit { putBoolean(KEY_EVER_USED, value) }
 
     var graceEndSeconds: Long
-        get() = prefs.getLong("grace_end_sec", 0L)
-        set(value) { check(prefs.edit().putLong("grace_end_sec", value).commit()) }
+        get() = prefs.getLong(KEY_GRACE_END, 0L)
+        set(value) = commitEdit { putLong(KEY_GRACE_END, value) }
 
     var earliestReuseSeconds: Long
-        get() = prefs.getLong("earliest_reuse", 0L)
-        set(value) { check(prefs.edit().putLong("earliest_reuse", value).commit()) }
+        get() = prefs.getLong(KEY_EARLIEST_REUSE, 0L)
+        set(value) = commitEdit { putLong(KEY_EARLIEST_REUSE, value) }
 
     var lastNight: Boolean
-        get() = prefs.getBoolean("last_night", false)
-        set(value) { check(prefs.edit().putBoolean("last_night", value).commit()) }
+        get() = prefs.getBoolean(KEY_LAST_NIGHT, false)
+        set(value) = commitEdit { putBoolean(KEY_LAST_NIGHT, value) }
 
     var adultSiteFilter: Boolean
-        get() = prefs.getBoolean("adult_filter", false)
-        set(value) { check(prefs.edit().putBoolean("adult_filter", value).commit()) }
+        get() = prefs.getBoolean(KEY_ADULT_FILTER, false)
+        set(value) = commitEdit { putBoolean(KEY_ADULT_FILTER, value) }
 
     var adultFilterApplied: Boolean
-        get() = prefs.getBoolean("adult_filter_applied", false)
-        set(value) { check(prefs.edit().putBoolean("adult_filter_applied", value).commit()) }
+        get() = prefs.getBoolean(KEY_ADULT_FILTER_APPLIED, false)
+        set(value) = commitEdit { putBoolean(KEY_ADULT_FILTER_APPLIED, value) }
 
     var selectedPackages: Set<String>
-        get() = prefs.getStringSet("selected", emptySet())!!.toSet()
-        set(value) { check(prefs.edit().putStringSet("selected", value.toSet()).commit()) }
+        get() = prefs.getStringSet(KEY_SELECTED, emptySet()).orEmpty().toSet()
+        set(value) = commitEdit { putStringSet(KEY_SELECTED, value.toSet()) }
 
     var suspendedPackages: Set<String>
-        get() = prefs.getStringSet("suspended", emptySet())!!.toSet()
-        set(value) { check(prefs.edit().putStringSet("suspended", value.toSet()).commit()) }
+        get() = prefs.getStringSet(KEY_SUSPENDED, emptySet()).orEmpty().toSet()
+        set(value) = commitEdit { putStringSet(KEY_SUSPENDED, value.toSet()) }
 
     var prayerDay: String
-        get() = prefs.getString("prayer_day", "") ?: ""
-        set(value) { check(prefs.edit().putString("prayer_day", value).commit()) }
+        get() = prefs.getString(KEY_PRAYER_DAY, "") ?: ""
+        set(value) = commitEdit { putString(KEY_PRAYER_DAY, value) }
 
     var prayerNoonSeconds: Long
-        get() = prefs.getLong("prayer_noon", 0L)
-        set(value) { check(prefs.edit().putLong("prayer_noon", value).commit()) }
+        get() = prefs.getLong(KEY_PRAYER_NOON, 0L)
+        set(value) = commitEdit { putLong(KEY_PRAYER_NOON, value) }
 
     var prayerSource: String
-        get() = prefs.getString("prayer_source", "offline") ?: "offline"
-        set(value) { check(prefs.edit().putString("prayer_source", value).commit()) }
+        get() = prefs.getString(KEY_PRAYER_SOURCE, "offline") ?: "offline"
+        set(value) = commitEdit { putString(KEY_PRAYER_SOURCE, value) }
 
-    /** Detect gross rollback on same boot, not tiny NTP clock corrections. */
-    @Synchronized fun clockSuspect(nowMillis: Long = System.currentTimeMillis()): Boolean {
+    fun savePrayerTime(day: String, noonSeconds: Long, source: String) {
+        commitEdit {
+            putString(KEY_PRAYER_DAY, day)
+            putLong(KEY_PRAYER_NOON, noonSeconds)
+            putString(KEY_PRAYER_SOURCE, source)
+        }
+    }
+
+    /**
+     * Detect gross rollback on the same boot, ignoring small NTP adjustments.
+     * UI snapshot reads pass persistCheckpoint=false to avoid main-thread disk fsyncs unless
+     * a brand-new rollback is detected.
+     */
+    @Synchronized
+    fun clockSuspect(
+        nowMillis: Long = System.currentTimeMillis(),
+        persistCheckpoint: Boolean = true
+    ): Boolean {
         val elapsed = SystemClock.elapsedRealtime()
-        val lastWall = prefs.getLong("last_wall", 0L)
-        val lastElapsed = prefs.getLong("last_elapsed", 0L)
+        val lastWall = prefs.getLong(KEY_LAST_WALL, 0L)
+        val lastElapsed = prefs.getLong(KEY_LAST_ELAPSED, 0L)
         val sameBootLikely = elapsed >= lastElapsed
         val suspicious = lastWall != 0L && sameBootLikely &&
-            nowMillis + 5 * 60_000L < lastWall + (elapsed - lastElapsed)
-        // Sticky alert until manually investigated; reboot must not silently clear suspicion.
-        val existing = prefs.getBoolean("clock_suspect", false)
-        check(prefs.edit().putLong("last_wall", nowMillis)
-            .putLong("last_elapsed", elapsed)
-            .putBoolean("clock_suspect", existing || suspicious).commit())
-        return existing || suspicious
+            nowMillis + ROLLBACK_TOLERANCE_MS < lastWall + (elapsed - lastElapsed)
+        val existing = prefs.getBoolean(KEY_CLOCK_SUSPECT, false)
+        val result = existing || suspicious
+
+        val shouldPersist = (suspicious && !existing) ||
+            (persistCheckpoint && (lastWall == 0L || !sameBootLikely || elapsed - lastElapsed >= CHECKPOINT_INTERVAL_MS))
+        if (shouldPersist) {
+            commitEdit {
+                putLong(KEY_LAST_WALL, nowMillis)
+                putLong(KEY_LAST_ELAPSED, elapsed)
+                putBoolean(KEY_CLOCK_SUSPECT, result)
+            }
+        }
+        return result
     }
 
-    /** Only explicit owner-controlled reset of suspicion during a safe test/unlock. */
+    /** Explicit owner-controlled reset of suspicion during a verified noon window. */
+    @Synchronized
     fun clearClockAlert() {
-        check(prefs.edit().putBoolean("clock_suspect", false)
-            .putLong("last_wall", System.currentTimeMillis())
-            .putLong("last_elapsed", SystemClock.elapsedRealtime()).commit())
+        commitEdit {
+            putBoolean(KEY_CLOCK_SUSPECT, false)
+            putLong(KEY_LAST_WALL, System.currentTimeMillis())
+            putLong(KEY_LAST_ELAPSED, SystemClock.elapsedRealtime())
+        }
     }
 
+    @Synchronized
     fun startGrace(nowSeconds: Long) {
-        val end = Math.addExact(nowSeconds, 48L * 60L * 60L)
+        val end = Math.addExact(nowSeconds, NativePolicy.GRACE_DURATION_SECONDS)
         val dayOfExpiry = Instant.ofEpochSecond(end).atZone(PrayerClock.zone).toLocalDate()
         var day = dayOfExpiry
-        var nextWindow = PrayerClock.estimatedNoon(day) - 1800L
+        var nextWindow = PrayerClock.estimatedNoon(day) - NativePolicy.PRAYER_WINDOW_HALF_SECONDS
         // Strictly NEXT window that starts AFTER expiry; no reuse in a noon
         // window already in progress when the 48h session ends.
         if (nextWindow <= end) {
             day = day.plusDays(1)
-            nextWindow = PrayerClock.estimatedNoon(day) - 1800L
+            nextWindow = PrayerClock.estimatedNoon(day) - NativePolicy.PRAYER_WINDOW_HALF_SECONDS
         }
-        check(prefs.edit()
-            .putBoolean("ever_used", true)
-            .putLong("grace_end_sec", end)
-            .putLong("earliest_reuse", nextWindow)
-            .commit())
+        commitEdit {
+            putBoolean(KEY_EVER_USED, true)
+            putLong(KEY_GRACE_END, end)
+            putLong(KEY_EARLIEST_REUSE, nextWindow)
+        }
+    }
+
+    private inline fun commitEdit(block: SharedPreferences.Editor.() -> Unit) {
+        val editor = prefs.edit()
+        editor.block()
+        check(editor.commit()) { "Failed to persist guard policy metadata" }
+    }
+
+    companion object {
+        private const val ROLLBACK_TOLERANCE_MS = 5L * 60_000L
+        private const val CHECKPOINT_INTERVAL_MS = 60_000L
+
+        private const val KEY_ARMED = "armed"
+        private const val KEY_EVER_USED = "ever_used"
+        private const val KEY_GRACE_END = "grace_end_sec"
+        private const val KEY_EARLIEST_REUSE = "earliest_reuse"
+        private const val KEY_LAST_NIGHT = "last_night"
+        private const val KEY_ADULT_FILTER = "adult_filter"
+        private const val KEY_ADULT_FILTER_APPLIED = "adult_filter_applied"
+        private const val KEY_SELECTED = "selected"
+        private const val KEY_SUSPENDED = "suspended"
+        private const val KEY_PRAYER_DAY = "prayer_day"
+        private const val KEY_PRAYER_NOON = "prayer_noon"
+        private const val KEY_PRAYER_SOURCE = "prayer_source"
+        private const val KEY_LAST_WALL = "last_wall"
+        private const val KEY_LAST_ELAPSED = "last_elapsed"
+        private const val KEY_CLOCK_SUSPECT = "clock_suspect"
     }
 }

@@ -1,8 +1,14 @@
 import ir.yazd.guard.NativePolicy
 
 fun main() {
-    fun flags(minute: Int, now: Long = 100000L, noon: Long = 100000L, grace: Long = 0L, suspect: Boolean = false) =
-        NativePolicy.evaluate(now, noon, minute, grace, suspect)
+    fun flags(
+        minute: Int,
+        now: Long = 100000L,
+        noon: Long = 100000L,
+        grace: Long = 0L,
+        suspect: Boolean = false
+    ) = NativePolicy.evaluate(now, noon, minute, grace, suspect)
+
     for (m in listOf(0, 4 * 60 + 59, 23 * 60, 23 * 60 + 59)) {
         check(flags(m) and NativePolicy.NIGHT_KIOSK != 0)
     }
@@ -16,9 +22,15 @@ fun main() {
     check(flags(12 * 60, 98200L) and NativePolicy.PRAYER_WINDOW != 0)
     check(flags(12 * 60, 101800L) and NativePolicy.PRAYER_WINDOW == 0)
     check(flags(12 * 60, grace = 200000L, suspect = true) and NativePolicy.GRACE_ACTIVE == 0)
+    check(flags(23 * 60, grace = 200000L) and NativePolicy.NIGHT_KIOSK == 0)
+    check(flags(23 * 60, grace = 200000L) and NativePolicy.BLOCK_SELECTED == 0)
+    check(flags(12 * 60, noon = 0L) and NativePolicy.PRAYER_WINDOW == 0)
+
     check(!NativePolicy.canStartGrace(100000, 110000, true, 120000, flags(12 * 60), false))
     check(NativePolicy.canStartGrace(130000, 110000, true, 120000, flags(12 * 60), false))
     check(!NativePolicy.canStartGrace(130000, 110000, true, 120000, 0, false))
+    check(!NativePolicy.canStartGrace(130000, 110000, true, 120000, flags(12 * 60), true))
     check(NativePolicy.canStartGrace(100000, 0, false, 0, 0, false))
+
     println("Policy tests passed")
 }

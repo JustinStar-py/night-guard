@@ -2,7 +2,7 @@ package ir.yazd.guard
 
 /**
  * Deterministic policy core implemented entirely in Kotlin.
- * No JNI, NDK, Rust or internet required to evaluate these rules.
+ * No JNI, NDK, Rust, Android framework, or internet required to evaluate these rules.
  * Caller supplies the clock and verified prayer time.
  */
 object NativePolicy {
@@ -14,6 +14,11 @@ object NativePolicy {
     const val NIGHT_KIOSK: Int = 16
     const val SETTINGS_ALLOWED: Int = 32
 
+    const val NIGHT_START_MINUTE: Int = 23 * 60
+    const val NIGHT_END_MINUTE: Int = 5 * 60
+    const val PRAYER_WINDOW_HALF_SECONDS: Long = 1800L
+    const val GRACE_DURATION_SECONDS: Long = 48L * 60L * 60L
+
     @JvmStatic
     fun evaluate(
         nowSeconds: Long,
@@ -23,10 +28,12 @@ object NativePolicy {
         clockSuspect: Boolean
     ): Int {
         require(yazdMinuteOfDay in 0..1439) { "Invalid minute of day" }
-        val isNight = yazdMinuteOfDay >= 23 * 60 || yazdMinuteOfDay < 5 * 60
+        val isNight = yazdMinuteOfDay >= NIGHT_START_MINUTE || yazdMinuteOfDay < NIGHT_END_MINUTE
         val isPrayerWindow = noonSeconds > 0L &&
-            nowSeconds >= noonSeconds - 1800L && nowSeconds < noonSeconds + 1800L
+            nowSeconds >= noonSeconds - PRAYER_WINDOW_HALF_SECONDS &&
+            nowSeconds < noonSeconds + PRAYER_WINDOW_HALF_SECONDS
         val isGrace = !clockSuspect && graceEndSeconds > nowSeconds
+
         var flags = 0
         if (isNight) flags = flags or NIGHT
         if (isPrayerWindow) flags = flags or PRAYER_WINDOW

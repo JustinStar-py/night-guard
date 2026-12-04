@@ -41,7 +41,7 @@ Mark actual test outcome with PASS/FAIL and attach logs/screenshots. **Not execu
 | SECRET-04 | Reuse during first noon starting after grace | Accepted once for another 48h |
 | NOON-01 | ±30m from verified Yazd noon | Management open only in intended window |
 | NOON-02 | Remove app at noon with Device Owner | Only claim supported if offboarding and uninstall both succeed |
-| SAFE-01 | Native .so missing from APK | App refuses to arm strict mode |
+| SAFE-01 | Policy evaluation offline / without network | Deterministic Kotlin policy core enforces rules cleanly |
 | SAFE-02 | Failed/unreachable Private DNS host | Warn; phone/SMS remain possible; no unreported success |
 | SAFE-03 | Android settings crash at night | Recovery procedure still works; no forced factory reset in normal operation |
 

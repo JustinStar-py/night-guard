@@ -23,16 +23,17 @@ bootloader unlocking and physical factory reset remain outside APK guarantees.
 
 ## Night 23:00-05:00
 
-- On night transition: choose DPC as managed home, keep only safe dialer/SMS/alarm paths
-  allowlisted, suspend third-party launcher apps where supported, disable SystemUI quick shade,
+- On night transition: choose DPC as managed home, keep only safe dialer/emergency-dialer/SMS/alarm
+  paths allowlisted, suspend third-party launcher apps where supported, disable SystemUI quick shade,
   enter Lock Task on DPC activity, and call `lockNow()` to turn off the screen once.
 - Pressing power WILL still wake display/Android keyguard; this is a physical/OS boundary.
   A black emergency-communications screen is the supported compromise. Do not promise a
   permanently unlightable display. If the screen is truly never usable, initiating SMS to
   arbitrary numbers is impossible. Never suppress emergency calling.
 - Dialing uses system ACTION_DIAL (the number-entry screen starts in our app, outgoing
-  call UI is Android's). SMS send uses SmsManager; reading incoming SMS or embedding the entire
-  call UI requires separate Default SMS/Dialer role implementations; **not included**.
+  call UI is Android's; unused `CALL_PHONE` permission is omitted). SMS send uses SmsManager;
+  reading incoming SMS or embedding the entire call UI requires separate Default SMS/Dialer role
+  implementations; **not included**.
 - OEM caller UI, Ultra Battery Saver, full-screen alerts and lock-screen quick settings
   require real POCO/HyperOS 3 tests; not claimed blocked.
 
@@ -71,7 +72,7 @@ bootloader unlocking and physical factory reset remain outside APK guarantees.
 4. Optional Cloudflare Families category DNS is implemented via DPM Private DNS. It is NOT a custom-site blacklist, VpnService, or non-bypassable traffic filter; DNS reachability / DoH override are not guaranteed.
 5. Robust device-owner offboarding and full self-uninstall: deprecated API needs testing.
 6. Guarded exact-time transitions depend on exact alarm permission and OEM timing.
-7. Production-grade audit/telemetry and full Rust/Kotlin integration tests.
+7. Production-grade audit/telemetry and full end-to-end instrumentation tests.
 
 ## Sources
 

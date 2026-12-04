@@ -46,4 +46,3 @@ Build task: `:app:assembleDebug` · خروجی: `app/build/outputs/apk/debug/app
 - محافظت در برابر Safe Mode، Recovery و Ultra Battery Saver روی این گوشی تضمین نشده است.
 - تماس‌های اضطراری باید حتی هنگام قفل یا خرابی برنامه قابل انجام باشند.
 - APK خروجی **Debug** است؛ برای انتشار عمومی باید نسخه Release را جداگانه امضا و تست کنی.
-
