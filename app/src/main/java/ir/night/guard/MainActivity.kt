@@ -1280,7 +1280,7 @@ class MainActivity : Activity() {
                 if (store.strictMode) updateFocusSetting { store.strictMode = false }
                 else showDialog(dialogBuilder()
                     .setTitle("حالت سخت‌گیرانه")
-                    .setMessage("در زمان قفل شب یا جلسه، به‌وقت بعد از باز شدن قفل اندروید نمایشگر را دوباره قفل می‌کند. مسیر تماس اضطراری در صفحه قفل سیستم در دسترس می‌ماند.")
+                    .setMessage("در زمان قفل شب یا جلسه، هایپر فوکوس بعد از باز شدن قفل اندروید نمایشگر را دوباره قفل می‌کند. مسیر تماس اضطراری در صفحه قفل سیستم در دسترس می‌ماند.")
                     .setNegativeButton("انصراف", null)
                     .setPositiveButton("فعال کن") { _, _ ->
                         updateFocusSetting { store.strictMode = true }
@@ -1963,7 +1963,7 @@ class MainActivity : Activity() {
         if (!roles.isRoleHeld(RoleManager.ROLE_CALL_SCREENING)) {
             showDialog(dialogBuilder()
                 .setTitle("اجازه مدیریت تماس")
-                .setMessage("در تنظیمات اندروید به‌وقت را انتخاب کن. بعد برگرد و گزینه رد تماس را روشن کن.")
+                .setMessage("در تنظیمات اندروید هایپر فوکوس را انتخاب کن. بعد برگرد و گزینه رد تماس را روشن کن.")
                 .setNegativeButton("انصراف", null)
                 .setPositiveButton("درخواست اجازه") { _, _ ->
                     runCatching {
@@ -2001,7 +2001,7 @@ class MainActivity : Activity() {
         if (getSystemService(NotificationManager::class.java)?.isNotificationPolicyAccessGranted != true) {
             showDialog(dialogBuilder()
                 .setTitle("اجازه مزاحم نشوید")
-                .setMessage("برای بی‌صدا کردن پیام‌ها، دسترسی مزاحم نشوید را به به‌وقت بده. سپس برگرد و این گزینه را روشن کن.")
+                .setMessage("برای بی‌صدا کردن پیام‌ها، دسترسی مزاحم نشوید را به هایپر فوکوس بده. سپس برگرد و این گزینه را روشن کن.")
                 .setNegativeButton("انصراف", null)
                 .setPositiveButton("بازکردن تنظیمات") { _, _ ->
                     safeStart(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
@@ -2268,7 +2268,7 @@ class MainActivity : Activity() {
         showDialog(
             dialogBuilder()
                 .setTitle("فعال‌کردن برنامهٔ شبانه")
-                .setMessage("هر شب از ۲۳ تا ۰۵ حالت انتخابی اجرا می‌شود. از داخل به‌وقت، توقف برنامه از ۳۰ دقیقه پیش تا ۳۰ دقیقه بعد از ظهر یزد در دسترس است.")
+                .setMessage("هر شب از ۲۳ تا ۰۵ حالت انتخابی اجرا می‌شود. از داخل هایپر فوکوس، توقف برنامه از ۳۰ دقیقه پیش تا ۳۰ دقیقه بعد از ظهر یزد در دسترس است.")
                 .setNegativeButton("انصراف", null)
                 .setPositiveButton("فعال کن") { _, _ ->
                     runPolicyTask(

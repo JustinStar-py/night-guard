@@ -24,7 +24,7 @@ object MessageQuietMode {
         if (existing == null && store.messageRuleId != null) return
         val condition = Uri.parse("condition://" + context.packageName + "/focus-messages")
         val id = existing ?: manager.addAutomaticZenRule(
-            AutomaticZenRule.Builder("به‌وقت — اعلان پیام‌ها", condition)
+            AutomaticZenRule.Builder("هایپر فوکوس — اعلان پیام‌ها", condition)
                 .setConfigurationActivity(ComponentName(context, MainActivity::class.java))
                 .setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_PRIORITY)
                 .setZenPolicy(
@@ -37,7 +37,7 @@ object MessageQuietMode {
         ).also { store.messageRuleId = it }
         manager.setAutomaticZenRuleState(
             id,
-            Condition(condition, "به‌وقت", if (active) Condition.STATE_TRUE else Condition.STATE_FALSE)
+            Condition(condition, "هایپر فوکوس", if (active) Condition.STATE_TRUE else Condition.STATE_FALSE)
         )
     }
 }

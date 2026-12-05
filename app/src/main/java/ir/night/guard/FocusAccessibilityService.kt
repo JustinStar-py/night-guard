@@ -134,7 +134,7 @@ class FocusAccessibilityService : AccessibilityService() {
                 setPadding(0, 12, 0, 28)
             })
             addView(Button(context).apply {
-                text = "بازگشت به به‌وقت"
+                text = "بازکردن هایپر فوکوس"
                 setOnClickListener {
                     runCatching {
                         startActivity(Intent(this@FocusAccessibilityService, MainActivity::class.java)
