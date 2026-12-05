@@ -6,7 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 
-/** Registered for LOCKED_BOOT_COMPLETED; DPC restrictions themselves survive app restart. */
+/** Reschedules focus boundaries after reboot and clock changes. */
 class BootAndAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action ?: return

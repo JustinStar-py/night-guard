@@ -15,6 +15,9 @@ object GuardRuntime {
     @Volatile
     private var coordinatorInstance: PolicyCoordinator? = null
 
+    @Volatile
+    var focusService: FocusAccessibilityService? = null
+
     val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
 
     /** Serializes all DPM, SharedPreferences, PackageManager, and PBKDF2 work off the UI thread. */

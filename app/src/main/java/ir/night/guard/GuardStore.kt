@@ -17,6 +17,22 @@ class GuardStore(context: Context) {
         get() = prefs.getBoolean(KEY_ARMED, false)
         set(value) = commitEdit { putBoolean(KEY_ARMED, value) }
 
+    var strictMode: Boolean
+        get() = prefs.getBoolean("strict_screen_lock", false)
+        set(value) = commitEdit { putBoolean("strict_screen_lock", value) }
+
+    var rejectCalls: Boolean
+        get() = prefs.getBoolean("reject_focus_calls", false)
+        set(value) = commitEdit { putBoolean("reject_focus_calls", value) }
+
+    var muteMessages: Boolean
+        get() = prefs.getBoolean("mute_focus_messages", false)
+        set(value) = commitEdit { putBoolean("mute_focus_messages", value) }
+
+    var messageRuleId: String?
+        get() = prefs.getString("message_rule_id", null)
+        set(value) = commitEdit { putString("message_rule_id", value) }
+
     var everUsedRecovery: Boolean
         get() = prefs.getBoolean(KEY_EVER_USED, false)
         set(value) = commitEdit { putBoolean(KEY_EVER_USED, value) }
@@ -29,25 +45,9 @@ class GuardStore(context: Context) {
         get() = prefs.getLong(KEY_EARLIEST_REUSE, 0L)
         set(value) = commitEdit { putLong(KEY_EARLIEST_REUSE, value) }
 
-    var lastNight: Boolean
-        get() = prefs.getBoolean(KEY_LAST_NIGHT, false)
-        set(value) = commitEdit { putBoolean(KEY_LAST_NIGHT, value) }
-
-    var adultSiteFilter: Boolean
-        get() = prefs.getBoolean(KEY_ADULT_FILTER, false)
-        set(value) = commitEdit { putBoolean(KEY_ADULT_FILTER, value) }
-
-    var adultFilterApplied: Boolean
-        get() = prefs.getBoolean(KEY_ADULT_FILTER_APPLIED, false)
-        set(value) = commitEdit { putBoolean(KEY_ADULT_FILTER_APPLIED, value) }
-
     var selectedPackages: Set<String>
         get() = prefs.getStringSet(KEY_SELECTED, emptySet()).orEmpty().toSet()
         set(value) = commitEdit { putStringSet(KEY_SELECTED, value.toSet()) }
-
-    var suspendedPackages: Set<String>
-        get() = prefs.getStringSet(KEY_SUSPENDED, emptySet()).orEmpty().toSet()
-        set(value) = commitEdit { putStringSet(KEY_SUSPENDED, value.toSet()) }
 
     var prayerDay: String
         get() = prefs.getString(KEY_PRAYER_DAY, "") ?: ""
@@ -64,10 +64,6 @@ class GuardStore(context: Context) {
     var testLockEndSeconds: Long
         get() = prefs.getLong(KEY_TEST_LOCK_END, 0L)
         set(value) = commitEdit { putLong(KEY_TEST_LOCK_END, value) }
-
-    var testPoliciesApplied: Boolean
-        get() = prefs.getBoolean(KEY_TEST_POLICIES_APPLIED, false)
-        set(value) = commitEdit { putBoolean(KEY_TEST_POLICIES_APPLIED, value) }
 
     // Persisted UI theme preference; defaults to dark Liquid Glass theme
     var themeMode: String
@@ -152,7 +148,6 @@ class GuardStore(context: Context) {
         return end
     }
 
-    // Clears test lock expiry without touching testPoliciesApplied so reconcile can tear down DPM state
     @Synchronized
     fun clearTestLock() {
         commitEdit {
@@ -177,11 +172,7 @@ class GuardStore(context: Context) {
         private const val KEY_EVER_USED = "ever_used"
         private const val KEY_GRACE_END = "grace_end_sec"
         private const val KEY_EARLIEST_REUSE = "earliest_reuse"
-        private const val KEY_LAST_NIGHT = "last_night"
-        private const val KEY_ADULT_FILTER = "adult_filter"
-        private const val KEY_ADULT_FILTER_APPLIED = "adult_filter_applied"
         private const val KEY_SELECTED = "selected"
-        private const val KEY_SUSPENDED = "suspended"
         private const val KEY_PRAYER_DAY = "prayer_day"
         private const val KEY_PRAYER_NOON = "prayer_noon"
         private const val KEY_PRAYER_SOURCE = "prayer_source"
@@ -189,7 +180,6 @@ class GuardStore(context: Context) {
         private const val KEY_LAST_ELAPSED = "last_elapsed"
         private const val KEY_CLOCK_SUSPECT = "clock_suspect"
         private const val KEY_TEST_LOCK_END = "test_lock_end_sec"
-        private const val KEY_TEST_POLICIES_APPLIED = "test_policies_applied"
         private const val KEY_THEME_MODE = "theme_mode"
     }
 }

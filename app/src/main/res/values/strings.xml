@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">فوکوس</string>
+    <string name="app_name">به‌وقت</string>
     <string name="guard_status_channel">وضعیت %1$s</string>
-    <string name="guard_admin_support">%1$s فعال است. خروج از مدیریت در برنامه، از ۳۰ دقیقه پیش تا ۳۰ دقیقه پس از اذان ظهر یزد باز است.</string>
+    <string name="focus_accessibility_description">به‌وقت هنگام تمرکز فقط نام برنامه‌ای که باز می‌شود را بررسی می‌کند. این مجوز برای نمایش صفحه تمرکز و قفل‌کردن نمایشگر در حالت سخت‌گیرانه است. متن صفحه خوانده نمی‌شود.</string>
 </resources>

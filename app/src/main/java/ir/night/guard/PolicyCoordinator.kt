@@ -2,17 +2,13 @@ package ir.night.guard
 
 import android.app.AlarmManager
 import android.app.PendingIntent
-import android.app.admin.DevicePolicyManager
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
 import android.net.Uri
 import android.os.Build
-import android.os.UserManager
 import android.provider.AlarmClock
 import android.provider.Telephony
 import android.telecom.TelecomManager
@@ -40,15 +36,6 @@ data class AppEntry(
 class PolicyCoordinator(context: Context) {
     private val appContext = context.applicationContext
     val store = GuardStore(appContext)
-    private val dpm: DevicePolicyManager? = appContext.getSystemService(DevicePolicyManager::class.java)
-    private val admin = ComponentName(appContext, GuardAdminReceiver::class.java)
-
-    private var staticPoliciesApplied = false
-    private var appliedNightState: Boolean? = null
-
-    val isDeviceOwner: Boolean
-        get() = dpm?.isDeviceOwnerApp(appContext.packageName) == true
-
     fun snapshot(persistClock: Boolean = false): GuardSnapshot {
         val tehran = PrayerClock.nowInTehran()
         val now = System.currentTimeMillis() / 1000L
@@ -87,9 +74,6 @@ class PolicyCoordinator(context: Context) {
         }
         check(!current.has(NativePolicy.TEST_LOCK)) {
             "یک تایمر تست هم‌اکنون فعال است."
-        }
-        check(store.selectedPackages.isNotEmpty()) {
-            "ابتدا دست‌کم یک برنامه در بخش «برنامه‌های منتخب» انتخاب کن."
         }
         store.startTestLock(current.nowSeconds, durationMinutes * 60L)
         return reconcile("test-start", forceApply = true)
@@ -132,190 +116,34 @@ class PolicyCoordinator(context: Context) {
         return "آزادی ۴۸ ساعته فعال شد؛ امکان تمدید ندارد."
     }
 
-    /**
-     * Re-evaluate at boot, user unlock, policy alarms and foreground launch.
-     * IMPORTANT: persisted DPM restrictions, NOT this background process, protect the boot gap.
-     */
     @Synchronized
     fun reconcile(reason: String, forceApply: Boolean = false): GuardSnapshot {
-        var s = snapshot(persistClock = true)
-        if (s.testLockEndSeconds > 0L && s.nowSeconds >= s.testLockEndSeconds) {
+        var snapshot = snapshot(persistClock = true)
+        if (snapshot.testLockEndSeconds > 0L && snapshot.nowSeconds >= snapshot.testLockEndSeconds) {
             store.clearTestLock()
-            s = snapshot(persistClock = false)
+            snapshot = snapshot(persistClock = false)
         }
-        val testActive = s.has(NativePolicy.TEST_LOCK)
-
-        if (!store.armed) {
-            staticPoliciesApplied = false
-            val policyManager = dpm
-            val owner = policyManager != null && policyManager.isDeviceOwnerApp(appContext.packageName)
-            val needsCleanup = store.testPoliciesApplied || store.suspendedPackages.isNotEmpty()
-
-            if (owner && (testActive || needsCleanup)) {
-                // Apply or tear down dynamic test policies only; never install static hardening while unarmed
-                try {
-                    val safePackages = safeCommunicationPackages()
-                    if (appliedNightState != testActive || forceApply || (!testActive && store.testPoliciesApplied)) {
-                        setDynamicPolicies(policyManager, testActive, safePackages)
-                        appliedNightState = if (testActive) true else null
-                    }
-                    reconcileSuspensions(
-                        policyManager,
-                        night = testActive,
-                        blockSelected = false,
-                        safePackages = safePackages
-                    )
-                    if (store.testPoliciesApplied != testActive) {
-                        store.testPoliciesApplied = testActive
-                    }
-                } catch (e: Exception) {
-                    Log.e(TAG, "Test lock policy apply error", e)
-                }
-            } else {
-                appliedNightState = null
-                if (!testActive && store.testPoliciesApplied) {
-                    store.testPoliciesApplied = false
-                }
-            }
-
-            if (testActive) {
-                PolicyScheduler.scheduleNext(appContext, s, store, forceReschedule = forceApply)
-            } else {
-                PolicyScheduler.cancel(appContext)
-            }
-            return s
-        }
-
-        val policyManager = dpm
-        if (policyManager == null || !policyManager.isDeviceOwnerApp(appContext.packageName)) {
-            Log.e(TAG, "ARMED without Device Owner; cannot guarantee uninstall protection")
-            if (testActive) {
-                PolicyScheduler.scheduleNext(appContext, s, store, forceReschedule = forceApply)
-            } else {
-                PolicyScheduler.cancel(appContext)
-            }
-            return s
-        }
-        try {
-            if (!staticPoliciesApplied || forceApply) {
-                installStaticPolicies(policyManager)
-                staticPoliciesApplied = true
-            }
-            val realNight = s.has(NativePolicy.NIGHT_KIOSK)
-            val kiosk = realNight || testActive
-            val safePackages = safeCommunicationPackages()
-            if (appliedNightState != kiosk || forceApply) {
-                setDynamicPolicies(policyManager, kiosk, safePackages)
-                appliedNightState = kiosk
-            }
-            reconcileSuspensions(policyManager, kiosk, s.has(NativePolicy.BLOCK_SELECTED), safePackages)
-            reconcilePrivateDnsAsync(
-                policyManager,
-                desired = store.adultSiteFilter && !s.has(NativePolicy.GRACE_ACTIVE)
-            )
-            if (store.testPoliciesApplied != testActive) {
-                store.testPoliciesApplied = testActive
-            }
-            val firstNight = realNight && !store.lastNight
-            if (store.lastNight != realNight) {
-                store.lastNight = realNight
-            }
-            if (firstNight) {
-                // Turn display off at real night entry only; never during test lock
-                try {
-                    policyManager.lockNow()
-                } catch (e: SecurityException) {
-                    Log.w(TAG, "lockNow refused", e)
-                }
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Policy apply error during $reason", e)
-        }
-        PolicyScheduler.scheduleNext(appContext, s, store, forceReschedule = forceApply)
-        return s
+        PolicyScheduler.scheduleNext(appContext, snapshot, store, forceReschedule = forceApply)
+        runCatching { MessageQuietMode.reconcile(appContext, store, isStrictFocus(snapshot)) }
+            .onFailure { Log.w(TAG, "Notification policy unavailable during $reason", it) }
+        val startingSession = reason == "test-start" || reason == "manual-arm"
+        GuardRuntime.mainHandler.post { GuardRuntime.focusService?.refresh(afterWake = startingSession) }
+        return snapshot
     }
 
-    private fun installStaticPolicies(policyManager: DevicePolicyManager) {
-        check(policyManager.isDeviceOwnerApp(appContext.packageName)) {
-            "Device Owner is required for hardening"
+    fun isStrictFocus(snapshot: GuardSnapshot = snapshot()): Boolean =
+        isKioskActive(snapshot) && store.strictMode
+
+    @Synchronized
+    fun stopProtection(): GuardSnapshot {
+        check(store.armed && canEdit(snapshot(persistClock = true))) {
+            "خروج فقط در پنجره ظهر یزد در دسترس است."
         }
-        runCatching {
-            policyManager.setShortSupportMessage(
-                admin,
-                appContext.getString(R.string.guard_admin_support, appContext.getString(R.string.app_name))
-            )
-        }.onFailure { Log.w(TAG, "Admin support message unavailable", it) }
-        // Guard against the reboot -> fast uninstall race: DPM enforces this independently.
-        policyManager.setUninstallBlocked(admin, appContext.packageName, true)
-        if (Build.VERSION.SDK_INT >= 30) {
-            policyManager.setUserControlDisabledPackages(admin, listOf(appContext.packageName))
-            policyManager.setAutoTimeEnabled(admin, true)
-            policyManager.setAutoTimeZoneEnabled(admin, true)
-        }
-        MANAGED_USER_RESTRICTIONS.forEach { restriction ->
-            try {
-                policyManager.addUserRestriction(admin, restriction)
-            } catch (e: Exception) {
-                Log.w(TAG, "Restriction unsupported: $restriction", e)
-            }
-        }
-        // Intentionally DO NOT set DISALLOW_FACTORY_RESET or FRP: recovery must remain possible.
+        store.armed = false
+        return reconcile("stop-protection", forceApply = true)
     }
 
-    /** Cloudflare Families category DNS. Not a custom-site filter or bypass-proof VPN. */
-    private fun reconcilePrivateDnsAsync(policyManager: DevicePolicyManager, desired: Boolean) {
-        if (store.adultFilterApplied == desired) return
-        GuardRuntime.networkExecutor.execute {
-            try {
-                if (!policyManager.isDeviceOwnerApp(appContext.packageName)) return@execute
-                val result = if (desired) {
-                    policyManager.setGlobalPrivateDnsModeSpecifiedHost(admin, PRIVATE_DNS_HOST)
-                } else {
-                    policyManager.setGlobalPrivateDnsModeOpportunistic(admin)
-                }
-                if (result == DevicePolicyManager.PRIVATE_DNS_SET_NO_ERROR) {
-                    store.adultFilterApplied = desired
-                } else {
-                    Log.w(TAG, "Private DNS policy refused: $result")
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "Private DNS unavailable", e)
-            }
-        }
-    }
-
-    private fun setDynamicPolicies(
-        policyManager: DevicePolicyManager,
-        night: Boolean,
-        safePackages: Set<String>
-    ) {
-        val me = appContext.packageName
-        if (night) {
-            val allow = (safePackages + me).toTypedArray()
-            policyManager.setLockTaskPackages(admin, allow)
-            policyManager.setLockTaskFeatures(admin, DevicePolicyManager.LOCK_TASK_FEATURE_NONE)
-            val home = IntentFilter(Intent.ACTION_MAIN).apply {
-                addCategory(Intent.CATEGORY_HOME)
-                addCategory(Intent.CATEGORY_DEFAULT)
-            }
-            policyManager.addPersistentPreferredActivity(
-                admin,
-                home,
-                ComponentName(appContext, MainActivity::class.java)
-            )
-            policyManager.setStatusBarDisabled(admin, true)
-        } else {
-            policyManager.setStatusBarDisabled(admin, false)
-            policyManager.clearPackagePersistentPreferredActivities(admin, me)
-            policyManager.setLockTaskPackages(admin, emptyArray())
-        }
-    }
-
-    /**
-     * Packages that must never be suspended and must remain reachable in Lock Task mode,
-     * including dialer, emergency dialer, SMS, and clock/alarm handlers.
-     */
-    private fun safeCommunicationPackages(): Set<String> {
+    fun safeCommunicationPackages(): Set<String> {
         val pm = appContext.packageManager
         val packages = LinkedHashSet<String>()
 
@@ -334,8 +162,11 @@ class PolicyCoordinator(context: Context) {
         for (intent in intents) {
             resolveDefaultActivity(pm, intent)?.activityInfo?.packageName?.let(packages::add)
         }
-        packages.remove("android")
-        packages.remove(appContext.packageName)
+        packages.add("android")
+        packages.add("com.android.systemui")
+        packages.add(appContext.packageName)
+        resolveDefaultActivity(pm, Intent(android.provider.Settings.ACTION_SETTINGS))
+            ?.activityInfo?.packageName?.let(packages::add)
         return packages
     }
 
@@ -382,107 +213,6 @@ class PolicyCoordinator(context: Context) {
         }
     }
 
-    private fun reconcileSuspensions(
-        policyManager: DevicePolicyManager,
-        night: Boolean,
-        blockSelected: Boolean,
-        safePackages: Set<String>
-    ) {
-        val protectedSet = safePackages + appContext.packageName
-        val nightTargets = if (night) {
-            queryUserLauncherApps(appContext.packageManager).map { it.packageName }.toSet()
-        } else {
-            emptySet()
-        }
-        val selectedTargets = if (blockSelected) store.selectedPackages else emptySet()
-        val desired = (selectedTargets + nightTargets) - protectedSet
-        val previous = store.suspendedPackages
-        if (desired == previous) return
-
-        val toUndo = (previous - desired).toTypedArray()
-        val toApply = (desired - previous).toTypedArray()
-        val actuallySuspended = previous.toMutableSet()
-
-        if (toUndo.isNotEmpty()) {
-            val failed = policyManager.setPackagesSuspended(admin, toUndo, false).toSet()
-            actuallySuspended.removeAll(toUndo.toSet() - failed)
-            if (failed.isNotEmpty()) Log.w(TAG, "Could not unsuspend: $failed")
-        }
-        if (toApply.isNotEmpty()) {
-            val failed = policyManager.setPackagesSuspended(admin, toApply, true).toSet()
-            actuallySuspended.addAll(toApply.toSet() - failed)
-            if (failed.isNotEmpty()) Log.w(TAG, "Could not suspend: $failed")
-        }
-        if (actuallySuspended != previous) {
-            store.suspendedPackages = actuallySuspended
-        }
-    }
-
-    /** Explicit uninstall flow, only inside verified noon window. Deprecated owner exit may fail. */
-    @Synchronized
-    @Suppress("DEPRECATION")
-    fun releaseOwnership(exit: NativePolicy.OwnerExit): Boolean {
-        val s = snapshot(persistClock = true)
-        check(exit.permitted(store.armed, s.flags)) {
-            "خروج بسته است. زمان مجاز از ۳۰ دقیقه پیش تا ۳۰ دقیقه پس از اذان ظهر یزد است."
-        }
-        val policyManager = dpm ?: return false
-        if (!policyManager.isDeviceOwnerApp(appContext.packageName)) return false
-        try {
-            // Remove DPC-controlled constraints before any attempt to relinquish ownership.
-            policyManager.setStatusBarDisabled(admin, false)
-            policyManager.setLockTaskPackages(admin, emptyArray())
-            policyManager.clearPackagePersistentPreferredActivities(admin, appContext.packageName)
-            if (store.suspendedPackages.isNotEmpty()) {
-                val remaining = policyManager.setPackagesSuspended(admin, store.suspendedPackages.toTypedArray(), false)
-                store.suspendedPackages = remaining.toSet()
-                if (remaining.isNotEmpty()) Log.w(TAG, "Could not release all recorded packages")
-            }
-            MANAGED_USER_RESTRICTIONS.forEach { restriction ->
-                runCatching { policyManager.clearUserRestriction(admin, restriction) }
-            }
-            if (Build.VERSION.SDK_INT >= 30) {
-                policyManager.setUserControlDisabledPackages(admin, emptyList())
-            }
-            // Restore opportunistic DNS on owner exit; may not restore a prior custom provider.
-            if (store.adultFilterApplied) {
-                check(policyManager.setGlobalPrivateDnsModeOpportunistic(admin) == DevicePolicyManager.PRIVATE_DNS_SET_NO_ERROR)
-                store.adultFilterApplied = false
-            }
-            policyManager.setUninstallBlocked(admin, appContext.packageName, false)
-            // Android 8+ deprecates this; it is NOT guaranteed to work on Android 16/HyperOS.
-            check(exit.permitted(store.armed, snapshot(persistClock = true).flags))
-            policyManager.clearDeviceOwnerApp(appContext.packageName)
-            if (!policyManager.isDeviceOwnerApp(appContext.packageName)) {
-                store.armed = false
-                store.suspendedPackages = emptySet()
-                store.lastNight = false
-                store.clearTestLock()
-                store.testPoliciesApplied = false
-                staticPoliciesApplied = false
-                appliedNightState = null
-                PolicyScheduler.cancel(appContext)
-                return true
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Could not exit Device Owner", e)
-        }
-        // Reconcile partially released settings while this app still owns the device.
-        staticPoliciesApplied = false
-        appliedNightState = null
-        reconcile("owner-exit-incomplete", forceApply = true)
-        return false
-    }
-
-    companion object {
-        private const val PRIVATE_DNS_HOST = "family.cloudflare-dns.com"
-        private val MANAGED_USER_RESTRICTIONS = listOf(
-            UserManager.DISALLOW_ADD_USER,
-            UserManager.DISALLOW_SAFE_BOOT,
-            UserManager.DISALLOW_DEBUGGING_FEATURES,
-            UserManager.DISALLOW_CONFIG_DATE_TIME
-        )
-    }
 }
 
 object PolicyScheduler {

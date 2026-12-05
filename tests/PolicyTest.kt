@@ -35,18 +35,12 @@ fun main() {
     check(NativePolicy.expiryAlarmMillis(100, 99_700) == 100_000L)
     check(NativePolicy.expiryAlarmMillis(100, 100_000) == 100_001L)
     check(NativePolicy.expiryAlarmMillis(100, 100_200) == 100_201L)
-    val endStrict = NativePolicy.OwnerExit.END_PROTECTION
-    val cancelSetup = NativePolicy.OwnerExit.CANCEL_SETUP
-    for (graceEnd in listOf(0L, 200000L)) {
-        for ((now, allowed) in listOf(98199L to false, 98200L to true, 101799L to true, 101800L to false)) {
-            val state = flags(720, now = now, grace = graceEnd)
-            check(endStrict.permitted(true, state) == allowed)
-            check(!cancelSetup.permitted(true, state))
-            check(!endStrict.permitted(false, state))
-            check(cancelSetup.permitted(false, state))
-        }
-    }
-    check(!endStrict.permitted(true, flags(720, suspect = true)))
-    check(!endStrict.permitted(true, flags(23 * 60)))
+    val display = NativePolicy::focusDisplay
+    check(display(false, false, false, false) == NativePolicy.FocusDisplay.NORMAL)
+    check(display(true, false, false, false) == NativePolicy.FocusDisplay.OVERLAY)
+    check(display(true, true, false, false) == NativePolicy.FocusDisplay.LOCK_SCREEN)
+    check(display(true, true, true, true) == NativePolicy.FocusDisplay.NORMAL)
+    check(display(false, true, true, false) == NativePolicy.FocusDisplay.OVERLAY)
+    check(display(false, true, false, false) == NativePolicy.FocusDisplay.NORMAL)
     println("Policy tests passed")
 }

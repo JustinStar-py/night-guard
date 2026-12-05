@@ -11,8 +11,7 @@ import android.app.AlarmManager
 import android.app.AlertDialog
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.admin.DevicePolicyManager
-import android.content.ComponentName
+import android.app.role.RoleManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -46,6 +45,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.view.accessibility.AccessibilityManager
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.PathInterpolator
 import android.widget.EditText
@@ -64,7 +64,7 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-/** Native Kotlin UI. Restrictive system policies require separate Device Owner provisioning. */
+/** Native Android UI for the local focus sessions and permissions. */
 class MainActivity : Activity() {
     private enum class MotionTier { OFF, LITE, FULL }
 
@@ -88,17 +88,16 @@ class MainActivity : Activity() {
     }
 
     private data class PermissionStatus(
-        val admin: Boolean,
-        val owner: Boolean,
+        val accessibility: Boolean,
         val exact: Boolean,
         val battery: Boolean,
         val sms: Boolean,
         val notifications: Boolean
     ) {
         val readyCount: Int
-            get() = listOf(admin, owner, exact, battery, sms, notifications).count { it }
+            get() = listOf(accessibility, exact, battery, sms, notifications).count { it }
         val totalCount: Int
-            get() = 6
+            get() = 5
         val ratio: Float
             get() = readyCount.toFloat() / totalCount.toFloat()
     }
@@ -217,13 +216,13 @@ class MainActivity : Activity() {
                 GuardRuntime.mainHandler.post {
                     if (!isUiActive()) return@post
                     render(reconciled)
-                    applyLockTaskState(reconciled)
+
                     scheduleForegroundRefresh(reconciled)
                 }
             }
         } else {
             render(snap)
-            applyLockTaskState(snap)
+
             scheduleForegroundRefresh(snap)
         }
     }
@@ -279,7 +278,7 @@ class MainActivity : Activity() {
         if (!::controller.isInitialized) return
         val fastSnapshot = controller.snapshot(persistClock = false)
         render(fastSnapshot)
-        applyLockTaskState(fastSnapshot)
+
         scheduleForegroundRefresh(fastSnapshot)
 
         GuardRuntime.policyExecutor.execute {
@@ -288,7 +287,7 @@ class MainActivity : Activity() {
             GuardRuntime.mainHandler.post {
                 if (!isUiActive()) return@post
                 render(reconciled)
-                applyLockTaskState(reconciled)
+
                 scheduleForegroundRefresh(reconciled)
             }
         }
@@ -329,7 +328,7 @@ class MainActivity : Activity() {
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if ((requestCode == REQ_SEND_SMS || requestCode == REQ_POST_NOTIFICATIONS) && isUiActive()) {
+        if (requestCode in setOf(REQ_SEND_SMS, REQ_POST_NOTIFICATIONS, REQ_CALL_CONTACTS) && isUiActive()) {
             render()
         }
     }
@@ -373,14 +372,6 @@ class MainActivity : Activity() {
     }
 
     private fun isUiActive(): Boolean = !isFinishing && !isDestroyed
-
-    private fun applyLockTaskState(snapshot: GuardSnapshot) {
-        if (controller.isDeviceOwner && controller.isKioskActive(snapshot)) {
-            runCatching { startLockTask() }
-        } else {
-            runCatching { stopLockTask() }
-        }
-    }
 
     private fun scheduleForegroundRefresh(snapshot: GuardSnapshot = controller.snapshot(persistClock = false)) {
         GuardRuntime.mainHandler.removeCallbacks(refreshTick)
@@ -721,18 +712,22 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun isFocusAccessEnabled(): Boolean {
+        val manager = getSystemService(AccessibilityManager::class.java)
+        return manager?.getEnabledAccessibilityServiceList(android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+            ?.any { it.resolveInfo.serviceInfo.packageName == packageName &&
+                it.resolveInfo.serviceInfo.name == FocusAccessibilityService::class.java.name } == true
+    }
+
     private fun readPermissionStatus(): PermissionStatus {
-        val dpm = getSystemService(DevicePolicyManager::class.java)
-        val receiver = ComponentName(this, GuardAdminReceiver::class.java)
-        val admin = dpm?.isAdminActive(receiver) == true
-        val owner = dpm?.isDeviceOwnerApp(packageName) == true
+        val accessibility = isFocusAccessEnabled()
         val exact = Build.VERSION.SDK_INT < 31 ||
             getSystemService(AlarmManager::class.java)?.canScheduleExactAlarms() == true
         val battery = powerManager?.isIgnoringBatteryOptimizations(packageName) == true
         val sms = checkSelfPermission(Manifest.permission.SEND_SMS) ==
             PackageManager.PERMISSION_GRANTED
         val notifications = isNotificationPermissionGranted()
-        return PermissionStatus(admin, owner, exact, battery, sms, notifications)
+        return PermissionStatus(accessibility, exact, battery, sms, notifications)
     }
 
     private fun render(snapshot: GuardSnapshot = controller.snapshot(persistClock = false)) {
@@ -1098,18 +1093,18 @@ class MainActivity : Activity() {
         hero.addView(barTrack, LinearLayout.LayoutParams(-1, dp(4)))
 
         space(hero, 16)
-        val ownerReady = controller.isDeviceOwner
+        val focusAccessReady = isFocusAccessEnabled()
         val state = text(
-            if (ownerReady) "حالت مدیریتی کامل: آماده"
+            if (focusAccessReady) "دسترسی تمرکز فعال است"
             else "فعال‌سازی اولیه لازم است",
             12f,
-            if (ownerReady) p.green else p.blueText,
+            if (focusAccessReady) p.green else p.blueText,
             true
         ).apply {
             background = glass(
                 radiusDp = R_PILL,
-                fill = if (ownerReady) p.greenBg else p.heroStateFill,
-                stroke = if (ownerReady) p.hairline else p.blueRim,
+                fill = if (focusAccessReady) p.greenBg else p.heroStateFill,
+                stroke = if (focusAccessReady) p.hairline else p.blueRim,
                 sheen = false
             )
             setPadding(dp(12), dp(8), dp(12), dp(8))
@@ -1269,42 +1264,41 @@ class MainActivity : Activity() {
                 askRecovery()
             }
         }
-        // Test timer card available outside real night without requiring noon edit window
         card {
-            val testDetail = if (controller.isDeviceOwner) {
-                "قفل فوری برنامه‌ها برای مدت دلخواه (۱ تا ۱۲۰ دقیقه)"
-            } else {
-                "شبیه‌سازی — بدون Device Owner"
-            }
-            item(this, "⏱", "آزمایش قفل (تایمر تست)", testDetail, "شروع") {
+            item(this, "⏱", "جلسه تمرکز", "قفل زمان‌دار برای مطالعه و کار، ۱ تا ۱۲۰ دقیقه", "شروع") {
                 showTestTimerDialog()
             }
         }
-        section("برنامه‌ها و سایت‌ها")
+        section("روش تمرکز")
         card {
-            val selected = controller.store.selectedPackages
-            val detail = if (controller.store.armed && s.has(NativePolicy.BLOCK_SELECTED)) {
-                val confirmed = selected.intersect(controller.store.suspendedPackages).size
-                "اعمال محدودیت برای $confirmed از ${selected.size} انتخاب ثبت شده"
-            } else "${selected.size} مورد انتخاب شده"
+            val store = controller.store
             item(
-                this,
-                "▦",
-                "برنامه‌های منتخب",
-                detail,
-                "انتخاب"
+                this, "☾", "خاموش‌کردن صفحه در حالت سخت‌گیرانه",
+                if (store.strictMode) "حالت سخت‌گیرانه فعال است" else "صفحهٔ تمرکز تمام‌صفحه فعال است",
+                if (store.strictMode) "خاموش کن" else "روشن کن"
             ) {
-                chooseApps()
+                if (store.strictMode) updateFocusSetting { store.strictMode = false }
+                else showDialog(dialogBuilder()
+                    .setTitle("حالت سخت‌گیرانه")
+                    .setMessage("در زمان قفل شب یا جلسه، به‌وقت بعد از باز شدن قفل اندروید نمایشگر را دوباره قفل می‌کند. مسیر تماس اضطراری در صفحه قفل سیستم در دسترس می‌ماند.")
+                    .setNegativeButton("انصراف", null)
+                    .setPositiveButton("فعال کن") { _, _ ->
+                        updateFocusSetting { store.strictMode = true }
+                    })
             }
             divider(this)
-            item(
-                this,
-                "◎",
-                "فیلتر سایت‌های بزرگسالان",
-                if (controller.store.adultSiteFilter) "درخواست فیلتر روشن است" else "خاموش",
-                "تنظیم"
-            ) {
-                changeSiteFilter()
+            item(this, "☎", "رد تماس در حالت سخت‌گیرانه",
+                if (store.rejectCalls) "درخواست رد تماس روشن است" else "خاموش",
+                if (store.rejectCalls) "خاموش کن" else "تنظیم") { toggleCallScreening() }
+            divider(this)
+            item(this, "✉", "بی‌صدا کردن اعلان پیام‌ها",
+                if (store.muteMessages) "هنگام حالت سخت‌گیرانه روشن است" else "خاموش",
+                if (store.muteMessages) "خاموش کن" else "تنظیم") { toggleQuietMessages() }
+        }
+        section("برنامه‌های منتخب")
+        card {
+            item(this, "▦", "برنامه‌های منتخب", "${controller.store.selectedPackages.size} مورد", "انتخاب") {
+                chooseApps()
             }
             divider(this)
             item(this, "✧", "رمز فرد مورد اعتماد", "تعریف یا تغییر رمز ثابت", "تنظیم") {
@@ -1359,13 +1353,13 @@ class MainActivity : Activity() {
                 space(this, 4)
                 addView(text("قبل از شروع، مجوزها و تماس اضطراری را آزمایش کن.", 13f, p.muted))
                 space(this, 12)
-                buttonIn(this, "شروع حالت سخت‌گیرانه", true) { confirmArm() }
+                buttonIn(this, "فعال‌کردن برنامهٔ شبانه", true) { confirmArm() }
             }
         } else {
             card {
                 val status = if (s.has(NativePolicy.SETTINGS_ALLOWED)) "درخواست خروج" else "مشاهده زمان"
-                item(this, "↩", "خروج از حالت سخت‌گیرانه", noonWindowToday(s), status) {
-                    confirmRemoval()
+                item(this, "↩", "توقف برنامهٔ شبانه", noonWindowToday(s), status) {
+                    confirmStopProtection()
                 }
             }
         }
@@ -1403,8 +1397,7 @@ class MainActivity : Activity() {
 
     private fun permissions() {
         val status = readPermissionStatus()
-        val admin = status.admin
-        val owner = status.owner
+        val access = status.accessibility
         val exact = status.exact
         val battery = status.battery
         val smsPermission = status.sms
@@ -1428,7 +1421,6 @@ class MainActivity : Activity() {
             space(info, 4)
             val readyDesc = when {
                 status.readyCount == status.totalCount -> "همه دسترسی‌های کلیدی فعال و آماده هستند."
-                owner -> "${status.readyCount} از ${status.totalCount} مورد آماده است؛ Device Owner فعال است."
                 else -> "${status.readyCount} از ${status.totalCount} مورد آماده است؛ موارد باقی‌مانده را تکمیل کن."
             }
             info.addView(text(readyDesc, 13f, p.muted))
@@ -1437,26 +1429,9 @@ class MainActivity : Activity() {
         }
         card {
             item(
-                this,
-                "♢",
-                "مدیر دستگاه (Device Admin)",
-                if (admin) "فعال شده" else "برای دسترسی پایه مدیریتی",
-                if (admin) "فعال ✓" else "فعال‌کردن"
-            ) {
-                if (admin) {
-                    alert("مدیر دستگاه فعال است. برای حالت سخت‌گیرانه‌تر، Device Owner جداگانه لازم است.")
-                } else {
-                    requestDeviceAdmin()
-                }
-            }
-            divider(this)
-            item(
-                this,
-                "▣",
-                "مدیریت کامل (Device Owner)",
-                if (owner) "روی این دستگاه فعال است" else "به راه‌اندازی ویژه نیاز دارد",
-                if (owner) "فعال ✓" else "راهنما"
-            ) { explainOwner() }
+                this, "♢", "دسترسی تمرکز", if (access) "فعال است" else "برای صفحه تمرکز و قفل نمایشگر",
+                if (access) "تنظیمات" else "فعال‌کردن"
+            ) { explainFocusAccess() }
             divider(this)
             item(
                 this,
@@ -1515,21 +1490,6 @@ class MainActivity : Activity() {
             divider(this)
             item(this, "⚙", "صفحه اطلاعات برنامه", "مجوزها، باتری و تنظیمات پیشرفته", "تنظیمات") {
                 appInfo()
-            }
-        }
-        card(fill = p.pale, stroke = p.blueRim) {
-            addView(text("تفاوت دو حالت", 16f, p.ink, true))
-            space(this, 8)
-            addView(
-                text(
-                    "Device Admin با یک دکمه فعال می‌شود، اما جلوی همه روش‌های حذف را نمی‌گیرد. برای محافظت قوی‌تر باید گوشی جداگانه در حالت Device Owner راه‌اندازی شود.",
-                    14f,
-                    p.muted
-                )
-            )
-            if (owner && !controller.store.armed) {
-                space(this, 12)
-                buttonIn(this, "لغو راه‌اندازی مدیریت کامل", false) { confirmSetupExit() }
             }
         }
     }
@@ -1651,13 +1611,7 @@ class MainActivity : Activity() {
         configureSystemBars(lightIcons = false, statusColor = Color.BLACK, navColor = Color.BLACK)
         val realNight = controller.isRealNightActive(snapshot)
         val testOnly = snapshot.has(NativePolicy.TEST_LOCK) && !realNight
-        val simulated = testOnly && !controller.isDeviceOwner
-        val targetMode = when {
-            realNight -> NIGHT_MODE_REAL
-            simulated -> NIGHT_MODE_TEST_SIMULATED
-            else -> NIGHT_MODE_TEST_OWNER
-        }
-
+        val targetMode = if (testOnly) NIGHT_MODE_SESSION else NIGHT_MODE_REAL
         if (showingNightScreen == true && nightScreenMode == targetMode) {
             if (testOnly) {
                 nightCountdownView?.text = formatTestCountdown(snapshot)
@@ -1672,33 +1626,10 @@ class MainActivity : Activity() {
         applyNightPadding()
         attachInsets(outer) { applyNightPadding() }
 
-        if (simulated) {
-            val simBadge = text(
-                "شبیه‌سازی — بدون Device Owner",
-                12f,
-                Color.rgb(255, 209, 138),
-                true
-            ).apply {
-                gravity = Gravity.CENTER
-                background = glass(
-                    radiusDp = R_PILL,
-                    fill = Color.argb(0x33, 245, 181, 92),
-                    stroke = Color.argb(0x38, 255, 209, 138),
-                    sheen = false
-                )
-                setPadding(dp(12), dp(8), dp(12), dp(8))
-                elevation = 0f
-            }
-            outer.addView(simBadge, LinearLayout.LayoutParams(-2, -2).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-                bottomMargin = dp(12)
-            })
-        }
-
         val top = text("☾", 72f, Color.rgb(124, 155, 255), true).apply { gravity = Gravity.CENTER }
         outer.addView(top, LinearLayout.LayoutParams(-1, 0, 1.2f))
 
-        val titleLabel = if (testOnly) "تایمر تست قفل" else "وقت استراحت است"
+        val titleLabel = if (testOnly) "وقتِ تمرکز" else "وقت استراحت است"
         outer.addView(
             text(titleLabel, 32f, Color.rgb(236, 241, 250), true).apply { gravity = Gravity.CENTER }
         )
@@ -1723,7 +1654,7 @@ class MainActivity : Activity() {
         }
         // Show early exit button ONLY when TEST_LOCK is active and real night kiosk is NOT active
         if (testOnly) {
-            val exitLabel = if (simulated) "✕   پایان پیش‌نمایش" else "✕   پایان تست"
+            val exitLabel = "✕   پایان جلسه"
             nightButton(
                 outer,
                 exitLabel,
@@ -1769,21 +1700,17 @@ class MainActivity : Activity() {
         }
 
         val dpPal = dialogPalette()
-        val owner = controller.isDeviceOwner
+        val ready = isFocusAccessEnabled()
         val container = vertical().apply {
             setPadding(dp(20), dp(12), dp(20), dp(8))
         }
-
-        // Status banner distinguishing real Device Owner lock from simulation preview
-        val bannerText = if (owner) {
-            "حالت تست واقعی (Device Owner) — برنامه‌ها معلق می‌شوند و تا پایان تایمر در صفحه شب می‌مانید."
-        } else {
-            "شبیه‌سازی — بدون Device Owner: فقط صفحه شب و تایمر نمایش داده می‌شوند و برنامه‌های دیگر قفل نمی‌شوند."
-        }
-        val banner = text(bannerText, 13f, if (owner) dpPal.green else dpPal.amber, true).apply {
+        val bannerText = if (!ready) "پیش‌نمایش. برای محدود کردن برنامه‌های دیگر، دسترسی تمرکز را فعال کن."
+            else if (controller.store.strictMode) "در طول جلسه، نمایشگر پس از باز شدن قفل دوباره قفل می‌شود."
+            else "تا پایان جلسه، صفحهٔ تمرکز روی برنامه‌های دیگر برمی‌گردد."
+        val banner = text(bannerText, 13f, if (ready) dpPal.green else dpPal.amber, true).apply {
             background = glass(
                 radiusDp = R_INNER,
-                fill = if (owner) dpPal.greenBg else dpPal.amberBg,
+                fill = if (ready) dpPal.greenBg else dpPal.amberBg,
                 stroke = dpPal.hairline,
                 sheen = false
             )
@@ -1844,10 +1771,10 @@ class MainActivity : Activity() {
 
         showDialog(
             dialogBuilder()
-                .setTitle("تایمر تست قفل")
+                .setTitle("مدت جلسه تمرکز")
                 .setView(container)
                 .setNegativeButton("انصراف", null)
-                .setPositiveButton("شروع تست") { _, _ ->
+                .setPositiveButton("شروع جلسه") { _, _ ->
                     val raw = normalizeDigits(input.text.toString().trim())
                     val minutes = raw.toLongOrNull()
                     if (minutes == null ||
@@ -1861,7 +1788,7 @@ class MainActivity : Activity() {
                         onDone = { latest ->
                             performSubtleHaptic()
                             render(latest)
-                            applyLockTaskState(latest)
+
                             scheduleForegroundRefresh(latest)
                         }
                     )
@@ -1869,18 +1796,13 @@ class MainActivity : Activity() {
         )
     }
 
-    // Tiered early exit policy: free in simulation, confirmation if unarmed DO, password if armed DO
+    // The nightly protection keeps its trusted-person recovery flow.
     private fun confirmEarlyExitTest() {
         val current = controller.snapshot(persistClock = false)
         if (controller.isRealNightActive(current) || !current.has(NativePolicy.TEST_LOCK)) {
             render(current)
-            applyLockTaskState(current)
-            scheduleForegroundRefresh(current)
-            return
-        }
 
-        if (!controller.isDeviceOwner) {
-            executeStopTestLock()
+            scheduleForegroundRefresh(current)
             return
         }
 
@@ -1933,7 +1855,7 @@ class MainActivity : Activity() {
                             if (errorMsg == null) performSubtleHaptic()
                             val resolved = latest ?: controller.snapshot(persistClock = false)
                             render(resolved)
-                            applyLockTaskState(resolved)
+
                             scheduleForegroundRefresh(resolved)
                             if (errorMsg != null) alert(errorMsg)
                         }
@@ -1947,7 +1869,7 @@ class MainActivity : Activity() {
             work = { controller.stopTestLock() },
             onDone = { latest ->
                 render(latest)
-                applyLockTaskState(latest)
+
                 scheduleForegroundRefresh(latest)
             }
         )
@@ -2002,115 +1924,95 @@ class MainActivity : Activity() {
         parent.addView(b, LinearLayout.LayoutParams(-1, -2))
     }
 
-    private fun requestDeviceAdmin() {
-        val admin = ComponentName(this, GuardAdminReceiver::class.java)
-        safeStart(
-            Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
-                putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, admin)
-                putExtra(
-                    DevicePolicyManager.EXTRA_ADD_EXPLANATION,
-                    "برای قفل‌کردن صفحه و استفاده از امکانات مدیریتی، این دسترسی را فعال کن. این مجوز با Device Owner فرق دارد."
-                )
-            }
+    private fun explainFocusAccess() {
+        showDialog(dialogBuilder()
+            .setTitle("دسترسی تمرکز")
+            .setMessage(getString(R.string.focus_accessibility_description))
+            .setNegativeButton("انصراف", null)
+            .setPositiveButton("تنظیمات دسترسی‌پذیری") { _, _ ->
+                safeStart(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            })
+    }
+
+    private fun updateFocusSetting(change: () -> Unit) {
+        runPolicyTask(
+            work = {
+                controller.requireEditable()
+                change()
+                controller.reconcile("focus-setting")
+            },
+            onDone = { render(it) }
         )
     }
 
-    private fun explainOwner() {
-        alert("حالت Device Owner را نمی‌شود مثل یک مجوز معمولی از داخل تنظیمات فعال کرد. این حالت هنگام راه‌اندازی ویژه یا پس از بازنشانی دستگاه تنظیم می‌شود. قبل از بازنشانی، از اطلاعات گوشی بکاپ بگیر و تماس اضطراری و بازیابی را آزمایش کن.")
-    }
-
-    private fun confirmSetupExit() {
-        val dpm = getSystemService(DevicePolicyManager::class.java)
-        if (dpm?.isDeviceOwnerApp(packageName) != true) {
-            alert("این برنامه در حالت Device Owner نیست.")
+    private fun toggleCallScreening() {
+        if (!controller.canEdit()) {
+            alert(noonWindowToday(controller.snapshot()))
             return
         }
-        if (!GuardRuntime.isUserUnlocked(this)) {
-            alert("ابتدا قفل اولیه اندروید را باز کن.")
+        val store = controller.store
+        if (store.rejectCalls) {
+            updateFocusSetting { store.rejectCalls = false }
             return
         }
-        val secretStore = SecretStore(applicationContext)
-        if (secretStore.isConfigured()) {
-            val code = textInput("رمز فرد مورد اعتماد", password = true)
-            showDialog(
-                dialogBuilder()
-                    .setTitle("لغو راه‌اندازی مدیریت کامل")
-                    .setMessage("این اقدام بدون نیاز به فکتوری‌ریست، وضعیت Device Owner را مستقیماً لغو می‌کند. رمز فرد مورد اعتماد را وارد کن.")
-                    .setView(dialogInputWrap(code))
-                    .setNegativeButton("انصراف", null)
-                    .setPositiveButton("لغو Device Owner") { _, _ ->
-                        val pw = code.text.toString().toCharArray()
-                        code.text.clear()
-                        runPolicyTask(
-                            work = {
-                                try {
-                                    val store = SecretStore(applicationContext)
-                                    when {
-                                        store.isLockedOut() ->
-                                            false to "تلاش‌های ناموفق زیاد بوده است؛ یک ساعت دیگر امتحان کن."
-                                        store.verify(pw) ->
-                                            true to cancelOwnerSetup()
-                                        else ->
-                                            false to "رمز اشتباه است."
-                                    }
-                                } finally {
-                                    pw.fill('\u0000')
-                                }
-                            },
-                            onDone = { (verified, msg) ->
-                                if (verified) performSubtleHaptic()
-                                val latest = controller.snapshot(persistClock = false)
-                                render(latest)
-                                applyLockTaskState(latest)
-                                scheduleForegroundRefresh(latest)
-                                alert(msg)
-                            }
-                        )
-                    }
-            )
-        } else if (!controller.store.armed) {
-            // Fallback confirmation when Device Owner was provisioned before setting a trusted password
-            val confirmInput = textInput("عبارت «خروج» را وارد کن")
-            showDialog(
-                dialogBuilder()
-                    .setTitle("لغو راه‌اندازی مدیریت کامل")
-                    .setMessage("هنوز رمز فرد مورد اعتماد تعریف نشده است. برای لغو مستقیم Device Owner بدون فکتوری‌ریست، عبارت «خروج» را بنویس.")
-                    .setView(dialogInputWrap(confirmInput))
-                    .setNegativeButton("انصراف", null)
-                    .setPositiveButton("لغو Device Owner") { _, _ ->
-                        val typed = confirmInput.text.toString().trim()
-                        confirmInput.text.clear()
-                        if (typed != "خروج") {
-                            alert("عبارت تأیید نادرست است.")
-                            return@setPositiveButton
-                        }
-                        runPolicyTask(
-                            work = {
-                                check(!SecretStore(applicationContext).isConfigured()) {
-                                    "رمز فرد مورد اعتماد تنظیم شده است. درخواست خروج را دوباره باز کن."
-                                }
-                                cancelOwnerSetup()
-                            },
-                            onDone = { msg ->
-                                val latest = controller.snapshot(persistClock = false)
-                                render(latest)
-                                applyLockTaskState(latest)
-                                scheduleForegroundRefresh(latest)
-                                alert(msg)
-                            }
-                        )
-                    }
-            )
-        } else {
-            alert("رمز فرد مورد اعتماد تنظیم نشده است.")
+        val roles = getSystemService(RoleManager::class.java)
+        if (roles?.isRoleAvailable(RoleManager.ROLE_CALL_SCREENING) != true) {
+            alert("نقش مدیریت تماس روی این گوشی در دسترس نیست.")
+            return
         }
+        if (!roles.isRoleHeld(RoleManager.ROLE_CALL_SCREENING)) {
+            showDialog(dialogBuilder()
+                .setTitle("اجازه مدیریت تماس")
+                .setMessage("در تنظیمات اندروید به‌وقت را انتخاب کن. بعد برگرد و گزینه رد تماس را روشن کن.")
+                .setNegativeButton("انصراف", null)
+                .setPositiveButton("درخواست اجازه") { _, _ ->
+                    runCatching {
+                        startActivityForResult(roles.createRequestRoleIntent(RoleManager.ROLE_CALL_SCREENING), REQ_CALL_ROLE)
+                    }.onFailure { alert("صفحه درخواست مدیریت تماس روی این گوشی باز نشد.") }
+                })
+            return
+        }
+        showDialog(dialogBuilder()
+            .setTitle("رد تماس هنگام تمرکز سخت‌گیرانه")
+            .setMessage("تماس‌هایی که اندروید برای بررسی می‌فرستد رد می‌شوند. مخاطبان ذخیره‌شده فقط با اجازه مخاطبین قابل بررسی‌اند. بعضی تماس‌ها از جمله شماره‌های پنهان به برنامه تحویل داده نمی‌شوند.")
+            .setNegativeButton("انصراف", null)
+            .setNeutralButton("اجازه مخاطبین") { _, _ ->
+                requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), REQ_CALL_CONTACTS)
+            }
+            .setPositiveButton("روشن کن") { _, _ ->
+                updateFocusSetting { store.rejectCalls = true }
+            })
     }
 
-    private fun cancelOwnerSetup(): String {
-        return if (controller.releaseOwnership(NativePolicy.OwnerExit.CANCEL_SETUP)) {
-            "مدیریت کامل لغو شد."
-        } else {
-            "لغو مدیریت کامل تأیید نشد. وضعیت دستگاه را بررسی کن."
+    private fun toggleQuietMessages() {
+        if (!controller.canEdit()) {
+            alert(noonWindowToday(controller.snapshot()))
+            return
+        }
+        val store = controller.store
+        if (store.muteMessages) {
+            updateFocusSetting { store.muteMessages = false }
+            return
+        }
+        if (Build.VERSION.SDK_INT < 35) {
+            alert("بی‌صداکردن خودکار اعلان‌ها به اندروید ۱۵ یا جدیدتر نیاز دارد.")
+            return
+        }
+        if (getSystemService(NotificationManager::class.java)?.isNotificationPolicyAccessGranted != true) {
+            showDialog(dialogBuilder()
+                .setTitle("اجازه مزاحم نشوید")
+                .setMessage("برای بی‌صدا کردن پیام‌ها، دسترسی مزاحم نشوید را به به‌وقت بده. سپس برگرد و این گزینه را روشن کن.")
+                .setNegativeButton("انصراف", null)
+                .setPositiveButton("بازکردن تنظیمات") { _, _ ->
+                    safeStart(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+                })
+            return
+        }
+        updateFocusSetting {
+            val manager = getSystemService(NotificationManager::class.java)
+            val id = store.messageRuleId
+            if (id != null && manager?.getAutomaticZenRule(id) == null) store.messageRuleId = null
+            store.muteMessages = true
         }
     }
 
@@ -2252,7 +2154,7 @@ class MainActivity : Activity() {
                                 performSubtleHaptic()
                             }
                             render(latest)
-                            applyLockTaskState(latest)
+
                             scheduleForegroundRefresh(latest)
                             alert(message)
                         }
@@ -2349,39 +2251,9 @@ class MainActivity : Activity() {
         )
     }
 
-    private fun changeSiteFilter() {
-        if (!controller.canEdit()) {
-            alert("فقط در پنجره ظهر قابل تغییر است.")
-            return
-        }
-        showDialog(
-            dialogBuilder()
-                .setTitle("فیلتر سایت‌ها با Private DNS")
-                .setMessage("این گزینه از Cloudflare Families استفاده می‌کند، نه فهرست سفارشی سایت‌ها. ممکن است روی بعضی شبکه‌ها DNS کار نکند و اتصال اینترنت مختل شود. فیلتر کامل و غیرقابل دورزدن نیست.")
-                .setNegativeButton("انصراف", null)
-                .setPositiveButton(if (controller.store.adultSiteFilter) "خاموش کن" else "روشن کن") { _, _ ->
-                    if (!controller.isDeviceOwner) {
-                        alert("این فیلتر در نسخه اولیه به Device Owner نیاز دارد.")
-                    } else {
-                        runPolicyTask(
-                            work = {
-                                controller.requireEditable()
-                                controller.store.adultSiteFilter = !controller.store.adultSiteFilter
-                                controller.reconcile("dns-setting")
-                            },
-                            onDone = { latest ->
-                                render(latest)
-                                alert("درخواست تغییر DNS ثبت شد. وضعیت اعمال را بعد از اتصال شبکه بررسی کن.")
-                            }
-                        )
-                    }
-                }
-        )
-    }
-
     private fun confirmArm() {
-        if (!controller.isDeviceOwner) {
-            explainOwner()
+        if (!isFocusAccessEnabled()) {
+            explainFocusAccess()
             return
         }
         if (!GuardRuntime.isUserUnlocked(this) || !SecretStore(applicationContext).isConfigured()) {
@@ -2395,8 +2267,8 @@ class MainActivity : Activity() {
         }
         showDialog(
             dialogBuilder()
-                .setTitle("تأیید فعال‌سازی حالت سخت‌گیرانه")
-                .setMessage("پس از فعال‌سازی، خروج فقط از ۳۰ دقیقه پیش تا ۳۰ دقیقه پس از اذان ظهر یزد باز است. رمز فرد مورد اعتماد برای ۴۸ ساعت استفاده آزاد است. پیش از شروع از اطلاعاتت بکاپ بگیر و شماره‌گیر و بازیابی را امتحان کن.")
+                .setTitle("فعال‌کردن برنامهٔ شبانه")
+                .setMessage("هر شب از ۲۳ تا ۰۵ حالت انتخابی اجرا می‌شود. از داخل به‌وقت، توقف برنامه از ۳۰ دقیقه پیش تا ۳۰ دقیقه بعد از ظهر یزد در دسترس است.")
                 .setNegativeButton("انصراف", null)
                 .setPositiveButton("فعال کن") { _, _ ->
                     runPolicyTask(
@@ -2407,7 +2279,7 @@ class MainActivity : Activity() {
                         onDone = { latest ->
                             performSubtleHaptic()
                             render(latest)
-                            applyLockTaskState(latest)
+
                             scheduleForegroundRefresh(latest)
                         }
                     )
@@ -2420,44 +2292,22 @@ class MainActivity : Activity() {
         return "بازه امروز یزد از ${clockTime(s.noonSeconds - half)} تا ${clockTime(s.noonSeconds + half)}"
     }
 
-    private fun confirmRemoval() {
+    private fun confirmStopProtection() {
         val snapshot = controller.snapshot()
-        if (!NativePolicy.OwnerExit.END_PROTECTION.permitted(controller.store.armed, snapshot.flags)) {
-            val detail = if (snapshot.clockSuspect) "ساعت گوشی باید در بخش خانه بررسی شود."
-                else "در لحظه پایان بازه، امکان خروج بسته می‌شود. آزادی ۴۸ ساعته فقط محدودیت استفاده را موقتاً برمی‌دارد."
-            showDialog(dialogBuilder()
-                .setTitle("خروج از حالت سخت‌گیرانه بسته است")
-                .setMessage("${noonWindowToday(snapshot)}\n\n$detail")
-                .setPositiveButton("متوجه شدم", null))
+        if (!controller.canEdit(snapshot)) {
+            alert(noonWindowToday(snapshot))
             return
         }
-        showDialog(
-            dialogBuilder()
-                .setTitle("پایان حالت سخت‌گیرانه")
-                .setMessage("با تأیید، محافظت و مدیریت کامل دستگاه پایان می‌یابد. می‌توانی برنامه را نگه داری یا وارد صفحه حذف اندروید شوی. برای فعال‌سازی دوباره، راه‌اندازی Device Owner لازم است.")
-                .setNegativeButton("انصراف", null)
-                .setPositiveButton("غیرفعال کن") { _, _ -> endProtection(openUninstaller = false) }
-                .setNeutralButton("غیرفعال و حذف کن") { _, _ -> endProtection(openUninstaller = true) }
-        )
-    }
-
-    private fun endProtection(openUninstaller: Boolean) {
-        runPolicyTask(
-            work = { controller.releaseOwnership(NativePolicy.OwnerExit.END_PROTECTION) },
-            onDone = { released ->
-                val latest = controller.snapshot()
-                render(latest)
-                applyLockTaskState(latest)
-                scheduleForegroundRefresh(latest)
-                if (!released) {
-                    alert("خروج از مدیریت تأیید نشد. وضعیت و زمان مجاز را بررسی کن.")
-                } else if (openUninstaller) {
-                    safeStart(Intent(Intent.ACTION_DELETE, Uri.parse("package:$packageName")))
-                } else {
-                    alert("حالت سخت‌گیرانه غیرفعال شد.")
-                }
-            }
-        )
+        showDialog(dialogBuilder()
+            .setTitle("توقف برنامهٔ شبانه")
+            .setMessage("جلسهٔ مطالعه را می‌توانی جداگانه شروع کنی.")
+            .setNegativeButton("انصراف", null)
+            .setPositiveButton("توقف") { _, _ ->
+                runPolicyTask(work = { controller.stopProtection() }, onDone = {
+                    render(it)
+                    scheduleForegroundRefresh(it)
+                })
+            })
     }
 
     private fun dial() {
@@ -2635,6 +2485,8 @@ class MainActivity : Activity() {
     companion object {
         private const val REQ_SEND_SMS = 21
         private const val REQ_POST_NOTIFICATIONS = 22
+        private const val REQ_CALL_CONTACTS = 23
+        private const val REQ_CALL_ROLE = 24
         private const val NOTIFICATION_CHANNEL_ID = "night_sleep_guard_channel"
 
         private const val STATE_PAGE = "ui_page"
@@ -2644,8 +2496,7 @@ class MainActivity : Activity() {
 
         private const val NIGHT_MODE_NONE = 0
         private const val NIGHT_MODE_REAL = 1
-        private const val NIGHT_MODE_TEST_OWNER = 2
-        private const val NIGHT_MODE_TEST_SIMULATED = 3
+        private const val NIGHT_MODE_SESSION = 2
 
         private const val SCALE_PILL = 0.94f
         private const val SCALE_ROW = 0.97f

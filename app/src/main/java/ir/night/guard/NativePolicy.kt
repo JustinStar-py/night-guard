@@ -50,13 +50,18 @@ object NativePolicy {
         return flags
     }
 
-    enum class OwnerExit {
-        CANCEL_SETUP, END_PROTECTION;
+    enum class FocusDisplay { NORMAL, OVERLAY, LOCK_SCREEN }
 
-        fun permitted(armed: Boolean, flags: Int): Boolean = when (this) {
-            CANCEL_SETUP -> !armed
-            END_PROTECTION -> armed && flags and SETTINGS_ALLOWED != 0
-        }
+    fun focusDisplay(
+        focusSession: Boolean,
+        strictMode: Boolean,
+        selectedAppBlocked: Boolean,
+        exemptWindow: Boolean
+    ): FocusDisplay = when {
+        exemptWindow -> FocusDisplay.NORMAL
+        focusSession && strictMode -> FocusDisplay.LOCK_SCREEN
+        focusSession || selectedAppBlocked -> FocusDisplay.OVERLAY
+        else -> FocusDisplay.NORMAL
     }
 
     // Policy application may finish after a boundary seen as active in the snapshot.

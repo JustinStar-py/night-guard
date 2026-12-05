@@ -34,13 +34,17 @@ class StrictModeTest {
     }
 
     @Test
-    fun armedDeviceRejectsStaleSetupCancellationBeforeAnySystemChanges() {
+    fun strictSettingsPersistIndependentlyOfNightSchedule() {
         val app = RuntimeEnvironment.getApplication()
-        val controller = PolicyCoordinator(app)
-        controller.store.armed = true
-        assertThrows(IllegalStateException::class.java) {
-            controller.releaseOwnership(NativePolicy.OwnerExit.CANCEL_SETUP)
-        }
-        assertTrue(controller.store.armed)
+        val store = GuardStore(app)
+        store.strictMode = true
+        store.rejectCalls = true
+        store.muteMessages = true
+
+        val reopened = GuardStore(app)
+        assertFalse(reopened.armed)
+        assertTrue(reopened.strictMode)
+        assertTrue(reopened.rejectCalls)
+        assertTrue(reopened.muteMessages)
     }
 }
