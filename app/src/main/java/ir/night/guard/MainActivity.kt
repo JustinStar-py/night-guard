@@ -2016,19 +2016,7 @@ class MainActivity : Activity() {
     }
 
     private fun explainOwner() {
-        val status = if (controller.isDeviceOwner) "مدیریت کامل روی این گوشی فعال است." else "مدیریت کامل فعال نیست."
-        showDialog(dialogBuilder()
-            .setTitle("راه‌اندازی مدیریت کامل")
-            .setMessage(listOf(
-                status,
-                "۱. روی گوشی آزمایشیِ خودت یا شبیه‌ساز، با یک کاربر اصلی، بدون حساب و بدون پروفایل کاری شروع کن. بازنشانی کارخانه‌ای اطلاعات را پاک می‌کند.",
-                "۲. روی رایانه Android SDK Platform-Tools را باز کن. اشکال‌زدایی USB را روی گوشی فعال کن و اتصال رایانه خودت را تأیید کن.",
-                "۳. در پوشه APK دستورهای زیر را به ترتیب اجرا کن.",
-                "adb devices\nadb install -r app-debug.apk\nadb shell dpm set-device-owner ir.night.guard/.GuardAdminReceiver",
-                "۴. به همین صفحه برگرد و وضعیت «فعال» را بررسی کن. رمز فرد مورد اعتماد را تعریف کن و پیش از شروع محافظت، با تست یک‌دقیقه‌ای شماره‌گیر، پیامک و آلارم را امتحان کن.",
-                "خروج از مدیریت بعد از فعال‌سازی از بخش محافظت، در پنجره ظهر یزد در دسترس است."
-            ).joinToString("\n\n"))
-            .setPositiveButton("متوجه شدم", null))
+        alert("حالت Device Owner را نمی‌شود مثل یک مجوز معمولی از داخل تنظیمات فعال کرد. این حالت هنگام راه‌اندازی ویژه یا پس از بازنشانی دستگاه تنظیم می‌شود. قبل از بازنشانی، از اطلاعات گوشی بکاپ بگیر و تماس اضطراری و بازیابی را آزمایش کن.")
     }
 
     private fun confirmSetupExit() {
