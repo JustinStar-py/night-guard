@@ -69,6 +69,10 @@ class PolicyCoordinator(context: Context) {
     fun canEdit(s: GuardSnapshot = snapshot(persistClock = false)): Boolean =
         !store.armed || s.has(NativePolicy.SETTINGS_ALLOWED)
 
+    fun requireEditable() {
+        check(canEdit(snapshot(persistClock = true))) { "زمان مجاز تغییر تنظیمات پایان یافته است." }
+    }
+
     // Starts a bounded test lock outside real night hours and triggers reconciliation
     @Synchronized
     fun startTestLock(durationMinutes: Long): GuardSnapshot {
@@ -496,8 +500,7 @@ object PolicyScheduler {
         forceReschedule: Boolean = false
     ) {
         val nowMs = System.currentTimeMillis()
-        val testEndMs = store.testLockEndSeconds * 1000L
-        val hasActiveTest = s.has(NativePolicy.TEST_LOCK) && testEndMs > nowMs
+        val hasActiveTest = s.has(NativePolicy.TEST_LOCK)
         if (!store.armed && !hasActiveTest) {
             cancel(context)
             return
@@ -507,11 +510,11 @@ object PolicyScheduler {
 
         val candidates = ArrayList<Long>(3)
         if (hasActiveTest) {
-            candidates.add(maxOf(testEndMs, nowMs + 1_000L))
+            candidates.add(NativePolicy.expiryAlarmMillis(s.testLockEndSeconds, nowMs))
         }
         if (store.armed) {
-            if (s.has(NativePolicy.GRACE_ACTIVE) && store.graceEndSeconds * 1000L > nowMs + 1_000L) {
-                candidates.add(store.graceEndSeconds * 1000L)
+            if (s.has(NativePolicy.GRACE_ACTIVE)) {
+                candidates.add(NativePolicy.expiryAlarmMillis(store.graceEndSeconds, nowMs))
             } else {
                 candidates.add(nextClockMillis(nowZdt, 23, 0))
                 candidates.add(nextClockMillis(nowZdt, 5, 0))

@@ -300,7 +300,7 @@ class MainActivity : Activity() {
 
         if (GuardRuntime.isUserUnlocked(this)) {
             GuardRuntime.networkExecutor.execute {
-                val updated = runCatching { PrayerClock.refreshFromAviny(controller.store) }
+                val updated = runCatching { PrayerClock.refreshOnline(controller.store) }
                     .getOrDefault(false)
                 if (updated) {
                     GuardRuntime.mainHandler.post {
@@ -620,14 +620,14 @@ class MainActivity : Activity() {
 
     private fun card(
         parent: LinearLayout = root,
-        fill: Int = p.glassFill,
-        stroke: Int = p.hairline,
+        fill: Int = p.dialogSolid,
+        stroke: Int = Color.TRANSPARENT,
         radius: Int = R_CARD,
         padding: Int = 20,
         block: LinearLayout.() -> Unit
     ) {
         val panel = vertical().apply {
-            background = glass(radiusDp = radius, fill = fill, stroke = stroke, sheen = true)
+            background = glass(radiusDp = radius, fill = fill, stroke = stroke, sheen = false)
             setPadding(dp(padding), dp(padding), dp(padding), dp(padding))
             elevation = 0f
         }
@@ -674,7 +674,7 @@ class MainActivity : Activity() {
             )
             elevation = 0f
         }
-        wrap.addView(icon, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(12) })
+        wrap.addView(icon, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(12) })
         val label = vertical()
         label.addView(text(heading, 16f, p.ink, true))
         label.addView(text(detail, 13f, p.muted))
@@ -691,8 +691,11 @@ class MainActivity : Activity() {
             elevation = 0f
         }
         wrap.addView(act, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
-        wrap.setOnClickListener { callback() }
-        pressable(wrap, SCALE_ROW)
+        wrap.isEnabled = enabled
+        if (enabled) {
+            wrap.setOnClickListener { callback() }
+            pressable(wrap, SCALE_ROW)
+        }
         parent.addView(wrap)
     }
 
@@ -700,8 +703,9 @@ class MainActivity : Activity() {
         parent.addView(
             View(this).apply { setBackgroundColor(p.line) },
             LinearLayout.LayoutParams(-1, strokePx(0.75f)).apply {
-                topMargin = dp(12)
-                bottomMargin = dp(12)
+                marginStart = dp(52)
+                topMargin = dp(4)
+                bottomMargin = dp(4)
             }
         )
     }
@@ -884,7 +888,7 @@ class MainActivity : Activity() {
         val bar = buildBottomNav()
         outer.addView(
             bar,
-            LinearLayout.LayoutParams(-1, dp(NAV_BAR_HEIGHT_DP)).apply {
+            LinearLayout.LayoutParams(-1, -2).apply {
                 marginStart = dp(20)
                 marginEnd = dp(20)
                 topMargin = dp(8)
@@ -930,6 +934,7 @@ class MainActivity : Activity() {
                 stroke = p.hairline,
                 sheen = true
             )
+            minimumHeight = dp(NAV_BAR_HEIGHT_DP)
             setPadding(dp(6), dp(6), dp(6), dp(6))
             elevation = 0f
         }
@@ -961,7 +966,7 @@ class MainActivity : Activity() {
             // Add spacing strictly between cells to keep capsule symmetry
             bar.addView(
                 cell,
-                LinearLayout.LayoutParams(0, -1, 1f).apply {
+                LinearLayout.LayoutParams(0, -2, 1f).apply {
                     if (i < labels.lastIndex) marginEnd = dp(4)
                 }
             )
@@ -978,6 +983,7 @@ class MainActivity : Activity() {
     private fun updateNavSelection(animated: Boolean = false) {
         for (i in navCells.indices) {
             val selected = i == page
+            navCells[i].isSelected = selected
             navCells[i].background = if (selected) {
                 glass(
                     radiusDp = R_NAV_PILL,
@@ -1011,21 +1017,13 @@ class MainActivity : Activity() {
 
     private fun header() {
         val head = row()
-        val brand = text("✦", 26f, Color.WHITE, true).apply {
-            gravity = Gravity.CENTER
-            background = glass(
-                radiusDp = R_INNER,
-                fill = p.blue,
-                stroke = p.blueRim,
-                sheen = true
-            )
-            elevation = 0f
+        val title = when (page) {
+            1 -> "محافظت"
+            2 -> "دسترسی‌ها"
+            3 -> "پیشرفت"
+            else -> "محافظ خواب شب"
         }
-        head.addView(brand, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(12) })
-        val names = vertical()
-        names.addView(text("محافظ خواب شب", 24f, p.ink, true))
-        names.addView(text("آرامش بیشتر، تمرکز بهتر", 12f, p.muted))
-        head.addView(names, LinearLayout.LayoutParams(0, -2, 1f))
+        head.addView(text(title, 32f, p.ink, true), LinearLayout.LayoutParams(0, -2, 1f))
         head.addView(pill(if (controller.store.armed) "فعال" else "آزمایشی", controller.store.armed))
         root.addView(head, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(20) })
     }
@@ -1152,10 +1150,10 @@ class MainActivity : Activity() {
         }
         section("وضعیت امروز")
         card {
-            val sourceLabel = if (controller.store.prayerSource == PrayerClock.SOURCE_AVINY) {
-                "اذان ظهر تهران (آنلاین)"
+            val sourceLabel = if (controller.store.prayerSource == PrayerClock.SOURCE_ONLINE) {
+                "اذان ظهر یزد (آنلاین)"
             } else {
-                "اذان ظهر تهران (برآورد آفلاین)"
+                "اذان ظهر یزد (برآورد آفلاین)"
             }
             item(this, "◉", sourceLabel, timestamp(s.noonSeconds), "جزئیات") {
                 alert("تنظیمات از ۳۰ دقیقه پیش از اذان ظهر تا ۳۰ دقیقه بعد از آن قابل تغییر هستند.")
@@ -1258,7 +1256,7 @@ class MainActivity : Activity() {
                 alert("قفل خواب از ساعت ۲۳ تا ۰۵ فعال می‌شود. تغییر قوانین فقط در پنجره ظهر امکان‌پذیر است.")
             }
             divider(this)
-            item(this, "☀", "پنجره تنظیمات", "نیم ساعت قبل و بعد از اذان ظهر تهران", "اطلاعات") {
+            item(this, "☀", "پنجره تنظیمات", "نیم ساعت قبل و بعد از اذان ظهر یزد", "اطلاعات") {
                 alert("در این یک ساعت، قوانین قابل تغییرند؛ قفل‌ها خودکار خاموش نمی‌شوند.")
             }
             divider(this)
@@ -1740,7 +1738,11 @@ class MainActivity : Activity() {
         dayShell = null
         showingNightScreen = true
         nightScreenMode = targetMode
-        setContentView(outer)
+        setContentView(ScrollView(this).apply {
+            isFillViewport = true
+            setBackgroundColor(Color.BLACK)
+            addView(outer)
+        })
     }
 
     private fun formatTestCountdown(snapshot: GuardSnapshot): String {
@@ -2012,7 +2014,19 @@ class MainActivity : Activity() {
     }
 
     private fun explainOwner() {
-        alert("حالت Device Owner را نمی‌شود مثل یک مجوز معمولی از داخل تنظیمات فعال کرد. این حالت هنگام راه‌اندازی ویژه یا پس از بازنشانی دستگاه تنظیم می‌شود. قبل از بازنشانی، از اطلاعات گوشی بکاپ بگیر و تماس اضطراری و بازیابی را آزمایش کن.")
+        val status = if (controller.isDeviceOwner) "مدیریت کامل روی این گوشی فعال است." else "مدیریت کامل فعال نیست."
+        showDialog(dialogBuilder()
+            .setTitle("راه‌اندازی مدیریت کامل")
+            .setMessage(listOf(
+                status,
+                "۱. روی گوشی آزمایشیِ خودت یا شبیه‌ساز، با یک کاربر اصلی، بدون حساب و بدون پروفایل کاری شروع کن. بازنشانی کارخانه‌ای اطلاعات را پاک می‌کند.",
+                "۲. روی رایانه Android SDK Platform-Tools را باز کن. اشکال‌زدایی USB را روی گوشی فعال کن و اتصال رایانه خودت را تأیید کن.",
+                "۳. در پوشه APK دستورهای زیر را به ترتیب اجرا کن.",
+                "adb devices\nadb install -r app-debug.apk\nadb shell dpm set-device-owner ir.night.guard/.GuardAdminReceiver",
+                "۴. به همین صفحه برگرد و وضعیت «فعال» را بررسی کن. رمز فرد مورد اعتماد را تعریف کن و پیش از شروع محافظت، با تست یک‌دقیقه‌ای شماره‌گیر، پیامک و آلارم را امتحان کن.",
+                "خروج از مدیریت بعد از فعال‌سازی از بخش محافظت، در پنجره ظهر یزد در دسترس است."
+            ).joinToString("\n\n"))
+            .setPositiveButton("متوجه شدم", null))
     }
 
     // Detects 7 rapid taps on the permissions info card to unlock direct Device Owner removal
@@ -2223,6 +2237,10 @@ class MainActivity : Activity() {
                                 when {
                                     store.isLockedOut() -> "تلاش‌های ناموفق زیاد بوده است؛ یک ساعت دیگر امتحان کن."
                                     store.verify(pw) -> {
+                                        val live = controller.snapshot()
+                                        check(live.has(NativePolicy.PRAYER_WINDOW) && !live.has(NativePolicy.NIGHT)) {
+                                            "زمان مجاز بررسی ساعت پایان یافته است."
+                                        }
                                         controller.store.clearClockAlert()
                                         controller.reconcile("clock-reverified", forceApply = true)
                                         null
@@ -2291,22 +2309,33 @@ class MainActivity : Activity() {
             alert("بعد از بازکردن قفل اولیه دستگاه تلاش کن.")
             return
         }
-        val input = textInput("رمز ثابت (حداقل ۱۲ کاراکتر)", password = true)
+        val existing = SecretStore(applicationContext).isConfigured()
+        val current = if (existing) textInput("رمز فعلی فرد مورد اعتماد", password = true) else null
+        val input = textInput("رمز جدید (حداقل ۱۲ کاراکتر)", password = true)
+        val fields = dialogInputWrap(current ?: input)
+        if (current != null) {
+            space(fields, 8)
+            fields.addView(input)
+        }
         showDialog(
             dialogBuilder()
                 .setTitle("تعریف رمز فرد مورد اعتماد")
                 .setMessage("رمز را با یک کانال امن به فرد مورد اعتماد بسپار. رمز خام ذخیره نمی‌شود.")
-                .setView(dialogInputWrap(input))
+                .setView(fields)
                 .setNegativeButton("انصراف", null)
                 .setPositiveButton("ثبت") { _, _ ->
+                    val old = current?.text?.toString()?.toCharArray()
+                    current?.text?.clear()
                     val data = input.text.toString().toCharArray()
                     input.text.clear()
                     runPolicyTask(
                         work = {
                             try {
-                                SecretStore(applicationContext).configure(data)
+                                controller.requireEditable()
+                                SecretStore(applicationContext).configure(data, old)
                                 "رمز به‌صورت هش مشتق‌شده ذخیره شد؛ متن اصلی رمز ذخیره نشده است."
                             } finally {
+                                old?.fill('\u0000')
                                 data.fill('\u0000')
                             }
                         },
@@ -2347,6 +2376,7 @@ class MainActivity : Activity() {
                                 .toSet()
                             runPolicyTask(
                                 work = {
+                                    controller.requireEditable()
                                     controller.store.selectedPackages = picked
                                     controller.reconcile("selected-apps")
                                 },
@@ -2374,6 +2404,7 @@ class MainActivity : Activity() {
                     } else {
                         runPolicyTask(
                             work = {
+                                controller.requireEditable()
                                 controller.store.adultSiteFilter = !controller.store.adultSiteFilter
                                 controller.reconcile("dns-setting")
                             },
@@ -2389,7 +2420,7 @@ class MainActivity : Activity() {
 
     private fun confirmArm() {
         if (!controller.isDeviceOwner) {
-            alert("برای سخت‌گیری واقعی باید گوشی در حالت Device Owner راه‌اندازی شود. نصب APK معمولی کافی نیست.")
+            explainOwner()
             return
         }
         if (!GuardRuntime.isUserUnlocked(this) || !SecretStore(applicationContext).isConfigured()) {
@@ -2653,7 +2684,7 @@ class MainActivity : Activity() {
         private const val REF_NEW_MOON_SECONDS = 1_704_974_220L
         private const val SYNODIC_MONTH_SECONDS = 2_551_442.861088
 
-        private const val R_CARD = 28
+        private const val R_CARD = 20
         private const val R_INNER = 18
         private const val R_PILL = 24
         private const val R_BAR = 32
@@ -2895,7 +2926,7 @@ internal data class Palette(
             blobBlue = Color.argb(0x16, 61, 101, 237),
             blobIndigo = Color.argb(0x12, 99, 102, 241),
             ink = Color.rgb(25, 36, 56),
-            muted = Color.rgb(116, 129, 148),
+            muted = Color.rgb(86, 98, 119),
             blue = Color.rgb(61, 101, 237),
             blueText = Color.rgb(61, 101, 237),
             blueGlow = Color.rgb(234, 240, 255),
@@ -2920,7 +2951,7 @@ internal data class Palette(
             heroA = Color.argb(0xEB, 255, 255, 255),
             heroB = Color.argb(0xD4, 234, 240, 255),
             heroStateFill = Color.rgb(234, 240, 255),
-            heroSub = Color.rgb(116, 129, 148),
+            heroSub = Color.rgb(86, 98, 119),
             dialogThemeRes = android.R.style.Theme_Material_Light_Dialog_Alert
         )
 

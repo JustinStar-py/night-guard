@@ -32,5 +32,8 @@ fun main() {
     check(!NativePolicy.canStartGrace(130000, 110000, true, 120000, flags(12 * 60), true))
     check(NativePolicy.canStartGrace(100000, 0, false, 0, 0, false))
 
+    check(NativePolicy.expiryAlarmMillis(100, 99_700) == 100_000L)
+    check(NativePolicy.expiryAlarmMillis(100, 100_000) == 100_001L)
+    check(NativePolicy.expiryAlarmMillis(100, 100_200) == 100_201L)
     println("Policy tests passed")
 }

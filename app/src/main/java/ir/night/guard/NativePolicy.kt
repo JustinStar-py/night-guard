@@ -50,6 +50,10 @@ object NativePolicy {
         return flags
     }
 
+    // Policy application may finish after a boundary seen as active in the snapshot.
+    fun expiryAlarmMillis(endSeconds: Long, nowMillis: Long): Long =
+        maxOf(endSeconds * 1000L, nowMillis + 1L)
+
     @JvmStatic
     fun canStartGrace(
         nowSeconds: Long,
