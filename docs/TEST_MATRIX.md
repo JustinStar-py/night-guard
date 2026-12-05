@@ -53,3 +53,14 @@ POWER-01/02) have on-device evidence, and proper emergency calling is verified.
 - Change a configured password during the window. An incorrect current password must leave the previous one usable. The correct current password must allow a replacement.
 - Upgrade with today's Tehran noon cached, then open the app offline. The dashboard should show the Yazd estimate. Refresh online and compare the date and displayed noon with the Yazd timetable.
 - At large system font sizes, scroll to the alarm and recovery actions on the night screen. Check that the clock app opens and the tab labels remain readable in both themes.
+
+## Strict mode regression scenarios
+
+| Case | Expected result |
+| --- | --- |
+| Confirm an already-open exit dialog at or after noon + 30 minutes, including during grace | Management stays active. The authorized exit is available again in the next verified window. |
+| Leave the setup cancellation dialog open and arm protection in another activity instance | The queued setup cancellation does not release an armed device. |
+| Clear the guard's cache in system Settings where available, then reopen | The armed state, selected packages and recovery credential are retained. Clearing Play Store's cache affects only that app. |
+| Open a suspended app repeatedly, including via its existing task or a notification | No stack of Night Guard block activities. The system handles suspension. |
+| Reboot during a night session, then send another policy alarm | Boot reconciles policies. Repeated events in the same recorded night do not repeatedly turn off the screen. Verify the dialer stays usable. |
+| Start playback in picture-in-picture before the night boundary | Check behavior on HyperOS for each media app and record any continuing audio or visible video. |
