@@ -240,8 +240,10 @@ class PolicyCoordinator(context: Context) {
             "Device Owner is required for hardening"
         }
         runCatching {
-            policyManager.setShortSupportMessage(admin,
-                "محافظ خواب فعال است. خروج از مدیریت در برنامه، از ۳۰ دقیقه پیش تا ۳۰ دقیقه پس از اذان ظهر یزد باز است.")
+            policyManager.setShortSupportMessage(
+                admin,
+                appContext.getString(R.string.guard_admin_support, appContext.getString(R.string.app_name))
+            )
         }.onFailure { Log.w(TAG, "Admin support message unavailable", it) }
         // Guard against the reboot -> fast uninstall race: DPM enforces this independently.
         policyManager.setUninstallBlocked(admin, appContext.packageName, true)

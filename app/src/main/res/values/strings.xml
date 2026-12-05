@@ -1,3 +1,5 @@
 <resources>
-    <string name="app_name">محافظ خواب شب</string>
+    <string name="app_name">فوکوس</string>
+    <string name="guard_status_channel">وضعیت %1$s</string>
+    <string name="guard_admin_support">%1$s فعال است. خروج از مدیریت در برنامه، از ۳۰ دقیقه پیش تا ۳۰ دقیقه پس از اذان ظهر یزد باز است.</string>
 </resources>

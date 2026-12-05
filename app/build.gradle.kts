@@ -10,11 +10,11 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "ir.night.guard"
+        applicationId = "io.github.justinstar_py.focus"
         minSdk = 29
         targetSdk = 36
-        versionCode = 8
-        versionName = "0.2.6-beta"
+        versionCode = 9
+        versionName = "0.2.7-beta"
     }
 
     androidResources {

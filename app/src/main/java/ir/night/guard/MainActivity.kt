@@ -338,7 +338,7 @@ class MainActivity : Activity() {
     private fun createNotificationChannel() {
         val channel = NotificationChannel(
             NOTIFICATION_CHANNEL_ID,
-            "وضعیت محافظ خواب شب",
+            getString(R.string.guard_status_channel, getString(R.string.app_name)),
             NotificationManager.IMPORTANCE_LOW
         ).apply {
             description = "اعلان فعال بودن قفل شبانه و وضعیت سرویس پس‌زمینه"
@@ -1016,7 +1016,7 @@ class MainActivity : Activity() {
             1 -> "محافظت"
             2 -> "دسترسی‌ها"
             3 -> "پیشرفت"
-            else -> "محافظ خواب شب"
+            else -> getString(R.string.app_name)
         }
         head.addView(text(title, 32f, p.ink, true), LinearLayout.LayoutParams(0, -2, 1f))
         head.addView(pill(if (controller.store.armed) "فعال" else "آزمایشی", controller.store.armed))
