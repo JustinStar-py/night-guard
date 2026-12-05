@@ -1,4 +1,4 @@
-name: Build Yazd Guard APK
+name: Build Night Guard APK
 
 on:
   workflow_dispatch:
@@ -11,7 +11,7 @@ on:
       - 'tests/**'
       - '*.gradle.kts'
       - 'gradle.properties'
-      - '.github/workflows/yazd-guard-build.yml'
+      - '.github/workflows/night-guard-build.yml'
 
 permissions:
   contents: read
@@ -50,7 +50,7 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: yazd-guard-debug-apk
+          name: night-guard-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
