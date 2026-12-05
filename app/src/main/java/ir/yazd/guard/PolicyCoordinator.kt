@@ -26,7 +26,8 @@ data class GuardSnapshot(
     val noonSeconds: Long,
     val nowSeconds: Long,
     val clockSuspect: Boolean,
-    val isNativeAvailable: Boolean
+    val isNativeAvailable: Boolean,
+    val testLockEndSeconds: Long
 ) {
     fun has(bit: Int): Boolean = flags and bit != 0
 }
@@ -54,12 +55,48 @@ class PolicyCoordinator(context: Context) {
         val noon = PrayerClock.noonEpochSeconds(store, yazd.toLocalDate(), persistEstimate = persistClock)
         val suspect = store.clockSuspect(persistCheckpoint = persistClock)
         val minute = yazd.hour * 60 + yazd.minute
-        val flags = NativePolicy.evaluate(now, noon, minute, store.graceEndSeconds, suspect)
-        return GuardSnapshot(flags, noon, now, suspect, NativePolicy.available)
+        val testEnd = store.testLockEndSeconds
+        val flags = NativePolicy.evaluate(now, noon, minute, store.graceEndSeconds, suspect, testEnd)
+        return GuardSnapshot(flags, noon, now, suspect, NativePolicy.available, testEnd)
     }
+
+    fun isRealNightActive(s: GuardSnapshot = snapshot(persistClock = false)): Boolean =
+        store.armed && s.has(NativePolicy.NIGHT_KIOSK)
+
+    fun isKioskActive(s: GuardSnapshot = snapshot(persistClock = false)): Boolean =
+        isRealNightActive(s) || s.has(NativePolicy.TEST_LOCK)
 
     fun canEdit(s: GuardSnapshot = snapshot(persistClock = false)): Boolean =
         !store.armed || s.has(NativePolicy.SETTINGS_ALLOWED)
+
+    // Starts a bounded test lock outside real night hours and triggers reconciliation
+    @Synchronized
+    fun startTestLock(durationMinutes: Long): GuardSnapshot {
+        require(
+            durationMinutes in NativePolicy.MIN_TEST_DURATION_MINUTES..NativePolicy.MAX_TEST_DURATION_MINUTES
+        ) {
+            "مدت تایمر تست باید بین ${NativePolicy.MIN_TEST_DURATION_MINUTES} تا ${NativePolicy.MAX_TEST_DURATION_MINUTES} دقیقه باشد."
+        }
+        val current = snapshot(persistClock = false)
+        check(!isRealNightActive(current)) {
+            "در زمان قفل واقعی شب (۲۳ تا ۰۵) امکان شروع تایمر تست وجود ندارد."
+        }
+        check(!current.has(NativePolicy.TEST_LOCK)) {
+            "یک تایمر تست هم‌اکنون فعال است."
+        }
+        check(store.selectedPackages.isNotEmpty()) {
+            "ابتدا دست‌کم یک برنامه در بخش «برنامه‌های منتخب» انتخاب کن."
+        }
+        store.startTestLock(current.nowSeconds, durationMinutes * 60L)
+        return reconcile("test-start", forceApply = true)
+    }
+
+    // Clears test lock expiry and reconciles without blindly lifting real night policies
+    @Synchronized
+    fun stopTestLock(): GuardSnapshot {
+        store.clearTestLock()
+        return reconcile("test-stop", forceApply = true)
+    }
 
     @Synchronized
     fun redeemTrustedCode(password: CharArray): String {
@@ -97,17 +134,62 @@ class PolicyCoordinator(context: Context) {
      */
     @Synchronized
     fun reconcile(reason: String, forceApply: Boolean = false): GuardSnapshot {
-        val s = snapshot(persistClock = true)
+        var s = snapshot(persistClock = true)
+        if (s.testLockEndSeconds > 0L && s.nowSeconds >= s.testLockEndSeconds) {
+            store.clearTestLock()
+            s = snapshot(persistClock = false)
+        }
+        val testActive = s.has(NativePolicy.TEST_LOCK)
+
         if (!store.armed) {
             staticPoliciesApplied = false
-            appliedNightState = null
-            PolicyScheduler.cancel(appContext)
+            val policyManager = dpm
+            val owner = policyManager != null && policyManager.isDeviceOwnerApp(appContext.packageName)
+            val needsCleanup = store.testPoliciesApplied || store.suspendedPackages.isNotEmpty()
+
+            if (owner && (testActive || needsCleanup)) {
+                // Apply or tear down dynamic test policies only; never install static hardening while unarmed
+                try {
+                    val safePackages = safeCommunicationPackages()
+                    if (appliedNightState != testActive || forceApply || (!testActive && store.testPoliciesApplied)) {
+                        setDynamicPolicies(policyManager, testActive, safePackages)
+                        appliedNightState = if (testActive) true else null
+                    }
+                    reconcileSuspensions(
+                        policyManager,
+                        night = testActive,
+                        blockSelected = false,
+                        safePackages = safePackages
+                    )
+                    if (store.testPoliciesApplied != testActive) {
+                        store.testPoliciesApplied = testActive
+                    }
+                } catch (e: Exception) {
+                    Log.e(TAG, "Test lock policy apply error", e)
+                }
+            } else {
+                appliedNightState = null
+                if (!testActive && store.testPoliciesApplied) {
+                    store.testPoliciesApplied = false
+                }
+            }
+
+            if (testActive) {
+                PolicyScheduler.scheduleNext(appContext, s, store, forceReschedule = forceApply)
+            } else {
+                PolicyScheduler.cancel(appContext)
+            }
             return s
         }
+
         val policyManager = dpm
         if (policyManager == null || !policyManager.isDeviceOwnerApp(appContext.packageName)) {
             Log.e(TAG, "ARMED without Device Owner; cannot guarantee uninstall protection")
-            PolicyScheduler.cancel(appContext)
+            if (testActive) {
+                PolicyScheduler.scheduleNext(appContext, s, store, forceReschedule = forceApply)
+            } else {
+                PolicyScheduler.cancel(appContext)
+            }
             return s
         }
         try {
@@ -115,23 +197,27 @@ class PolicyCoordinator(context: Context) {
                 installStaticPolicies(policyManager)
                 staticPoliciesApplied = true
             }
-            val night = s.has(NativePolicy.NIGHT_KIOSK)
+            val realNight = s.has(NativePolicy.NIGHT_KIOSK)
+            val kiosk = realNight || testActive
             val safePackages = safeCommunicationPackages()
-            if (appliedNightState != night || forceApply) {
-                setDynamicPolicies(policyManager, night, safePackages)
-                appliedNightState = night
+            if (appliedNightState != kiosk || forceApply) {
+                setDynamicPolicies(policyManager, kiosk, safePackages)
+                appliedNightState = kiosk
             }
-            reconcileSuspensions(policyManager, night, s.has(NativePolicy.BLOCK_SELECTED), safePackages)
+            reconcileSuspensions(policyManager, kiosk, s.has(NativePolicy.BLOCK_SELECTED), safePackages)
             reconcilePrivateDnsAsync(
                 policyManager,
                 desired = store.adultSiteFilter && !s.has(NativePolicy.GRACE_ACTIVE)
             )
-            val firstNight = night && (!store.lastNight || reason.startsWith("boot"))
-            if (store.lastNight != night) {
-                store.lastNight = night
+            if (store.testPoliciesApplied != testActive) {
+                store.testPoliciesApplied = testActive
+            }
+            val firstNight = realNight && (!store.lastNight || reason.startsWith("boot"))
+            if (store.lastNight != realNight) {
+                store.lastNight = realNight
             }
             if (firstNight) {
-                // Turn display off at entry; NOT a way to disable the hardware power button.
+                // Turn display off at real night entry only; never during test lock
                 try {
                     policyManager.lockNow()
                 } catch (e: SecurityException) {
@@ -352,6 +438,8 @@ class PolicyCoordinator(context: Context) {
             if (!policyManager.isDeviceOwnerApp(appContext.packageName)) {
                 store.armed = false
                 store.lastNight = false
+                store.clearTestLock()
+                store.testPoliciesApplied = false
                 staticPoliciesApplied = false
                 appliedNightState = null
                 PolicyScheduler.cancel(appContext)
@@ -397,8 +485,9 @@ object PolicyScheduler {
 
     /**
      * Schedule only the next actual policy-changing boundary to minimize CPU wakeups:
-     * - While grace is active: wake at graceEndSeconds.
-     * - Otherwise: wake at next 23:00 (sleep lock start) or 05:00 (sleep lock end).
+     * - While test lock is active: include testLockEndSeconds.
+     * - While armed + grace active: include graceEndSeconds.
+     * - While armed (no grace): include next 23:00 (sleep lock start) or 05:00 (sleep lock end).
      */
     fun scheduleNext(
         context: Context,
@@ -406,21 +495,29 @@ object PolicyScheduler {
         store: GuardStore,
         forceReschedule: Boolean = false
     ) {
-        if (!store.armed) {
+        val nowMs = System.currentTimeMillis()
+        val testEndMs = store.testLockEndSeconds * 1000L
+        val hasActiveTest = s.has(NativePolicy.TEST_LOCK) && testEndMs > nowMs
+        if (!store.armed && !hasActiveTest) {
             cancel(context)
             return
         }
         val alarm = context.getSystemService(AlarmManager::class.java) ?: return
-        val nowMs = System.currentTimeMillis()
         val nowZdt = ZonedDateTime.now(PrayerClock.zone)
 
-        val next = if (s.has(NativePolicy.GRACE_ACTIVE) && store.graceEndSeconds * 1000L > nowMs + 1000L) {
-            store.graceEndSeconds * 1000L
-        } else {
-            listOf(nextClockMillis(nowZdt, 23, 0), nextClockMillis(nowZdt, 5, 0))
-                .filter { it > nowMs + 1000L }
-                .minOrNull() ?: return
+        val candidates = ArrayList<Long>(3)
+        if (hasActiveTest) {
+            candidates.add(maxOf(testEndMs, nowMs + 1_000L))
         }
+        if (store.armed) {
+            if (s.has(NativePolicy.GRACE_ACTIVE) && store.graceEndSeconds * 1000L > nowMs + 1_000L) {
+                candidates.add(store.graceEndSeconds * 1000L)
+            } else {
+                candidates.add(nextClockMillis(nowZdt, 23, 0))
+                candidates.add(nextClockMillis(nowZdt, 5, 0))
+            }
+        }
+        val next = candidates.filter { it > nowMs }.minOrNull() ?: return
 
         if (!forceReschedule && lastScheduledTriggerMs == next) return
         val pending = alarmIntent(context)
@@ -439,7 +536,7 @@ object PolicyScheduler {
         }
     }
 
-    /** Lightweight foreground refresh timer covering noon window and policy transitions. */
+    /** Lightweight foreground refresh timer covering noon window, test countdown, and policy transitions. */
     fun nextUiRefreshDelayMillis(s: GuardSnapshot, store: GuardStore): Long {
         val nowMs = System.currentTimeMillis()
         val nowZdt = ZonedDateTime.now(PrayerClock.zone)
@@ -453,11 +550,13 @@ object PolicyScheduler {
             todayNoonMs - halfWindowMs,
             todayNoonMs + halfWindowMs,
             tomorrowNoonMs - halfWindowMs,
-            store.graceEndSeconds * 1000L
-        ).filter { it > nowMs + 1000L }
+            store.graceEndSeconds * 1000L,
+            store.testLockEndSeconds * 1000L
+        ).filter { it > nowMs }
 
         val target = candidates.minOrNull() ?: (nowMs + 30L * 60_000L)
-        return (target - nowMs + 500L).coerceIn(2_000L, 60L * 60_000L)
+        val maxDelay = if (s.has(NativePolicy.TEST_LOCK)) 15_000L else 60L * 60_000L
+        return (target - nowMs + 500L).coerceIn(1_000L, maxDelay)
     }
 
     private fun nextClockMillis(now: ZonedDateTime, hour: Int, minute: Int): Long {

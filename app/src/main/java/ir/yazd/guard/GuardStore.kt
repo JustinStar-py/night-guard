@@ -61,6 +61,14 @@ class GuardStore(context: Context) {
         get() = prefs.getString(KEY_PRAYER_SOURCE, "offline") ?: "offline"
         set(value) = commitEdit { putString(KEY_PRAYER_SOURCE, value) }
 
+    var testLockEndSeconds: Long
+        get() = prefs.getLong(KEY_TEST_LOCK_END, 0L)
+        set(value) = commitEdit { putLong(KEY_TEST_LOCK_END, value) }
+
+    var testPoliciesApplied: Boolean
+        get() = prefs.getBoolean(KEY_TEST_POLICIES_APPLIED, false)
+        set(value) = commitEdit { putBoolean(KEY_TEST_POLICIES_APPLIED, value) }
+
     fun savePrayerTime(day: String, noonSeconds: Long, source: String) {
         commitEdit {
             putString(KEY_PRAYER_DAY, day)
@@ -129,6 +137,24 @@ class GuardStore(context: Context) {
         }
     }
 
+    // Persists test lock expiry epoch seconds synchronously
+    @Synchronized
+    fun startTestLock(nowSeconds: Long, durationSeconds: Long): Long {
+        val end = Math.addExact(nowSeconds, durationSeconds)
+        commitEdit {
+            putLong(KEY_TEST_LOCK_END, end)
+        }
+        return end
+    }
+
+    // Clears test lock expiry without touching testPoliciesApplied so reconcile can tear down DPM state
+    @Synchronized
+    fun clearTestLock() {
+        commitEdit {
+            putLong(KEY_TEST_LOCK_END, 0L)
+        }
+    }
+
     private inline fun commitEdit(block: SharedPreferences.Editor.() -> Unit) {
         val editor = prefs.edit()
         editor.block()
@@ -154,5 +180,7 @@ class GuardStore(context: Context) {
         private const val KEY_LAST_WALL = "last_wall"
         private const val KEY_LAST_ELAPSED = "last_elapsed"
         private const val KEY_CLOCK_SUSPECT = "clock_suspect"
+        private const val KEY_TEST_LOCK_END = "test_lock_end_sec"
+        private const val KEY_TEST_POLICIES_APPLIED = "test_policies_applied"
     }
 }

@@ -48,6 +48,10 @@ class MainActivity : Activity() {
     private var navLabels: List<TextView> = emptyList()
     private var showingNightScreen: Boolean? = null
 
+    // Tracks active night screen variant so test countdown updates in-place and transitions cleanly at 23:00
+    private var nightScreenMode: Int = NIGHT_MODE_NONE
+    private var nightCountdownView: TextView? = null
+
     private var activeDialog: AlertDialog? = null
     private var page = 0
     private var busy = false
@@ -65,8 +69,25 @@ class MainActivity : Activity() {
 
     private val refreshTick = Runnable {
         if (!isUiActive()) return@Runnable
-        render()
-        scheduleForegroundRefresh()
+        val snap = controller.snapshot(persistClock = false)
+        val testExpired = snap.testLockEndSeconds > 0L && snap.nowSeconds >= snap.testLockEndSeconds
+        val kioskChanged = (showingNightScreen == true) != controller.isKioskActive(snap)
+        if (testExpired || kioskChanged) {
+            GuardRuntime.policyExecutor.execute {
+                val reconciled = runCatching { controller.reconcile("ui-refresh") }
+                    .getOrNull() ?: return@execute
+                GuardRuntime.mainHandler.post {
+                    if (!isUiActive()) return@post
+                    render(reconciled)
+                    applyLockTaskState(reconciled)
+                    scheduleForegroundRefresh(reconciled)
+                }
+            }
+        } else {
+            render(snap)
+            applyLockTaskState(snap)
+            scheduleForegroundRefresh(snap)
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -183,9 +204,7 @@ class MainActivity : Activity() {
     private fun isUiActive(): Boolean = !isFinishing && !isDestroyed
 
     private fun applyLockTaskState(snapshot: GuardSnapshot) {
-        if (controller.isDeviceOwner && controller.store.armed &&
-            snapshot.has(NativePolicy.NIGHT_KIOSK)
-        ) {
+        if (controller.isDeviceOwner && controller.isKioskActive(snapshot)) {
             runCatching { startLockTask() }
         } else {
             runCatching { stopLockTask() }
@@ -362,9 +381,8 @@ class MainActivity : Activity() {
     }
 
     private fun render(snapshot: GuardSnapshot = controller.snapshot(persistClock = false)) {
-        val night = controller.store.armed && snapshot.has(NativePolicy.NIGHT_KIOSK)
-        if (night) {
-            renderNight()
+        if (controller.isKioskActive(snapshot)) {
+            renderNight(snapshot)
             return
         }
         ensureDayShell()
@@ -398,6 +416,8 @@ class MainActivity : Activity() {
         dayScroll = scroll
         dayNavBar = bar
         showingNightScreen = false
+        nightScreenMode = NIGHT_MODE_NONE
+        nightCountdownView = null
         applyDayPadding()
         attachInsets(outer) { applyDayPadding() }
         setContentView(outer)
@@ -585,6 +605,17 @@ class MainActivity : Activity() {
                 "رمز"
             ) {
                 askRecovery()
+            }
+        }
+        // Test timer card available outside real night without requiring noon edit window
+        card {
+            val testDetail = if (controller.isDeviceOwner) {
+                "قفل فوری برنامه‌ها برای مدت دلخواه (۱ تا ۱۲۰ دقیقه)"
+            } else {
+                "شبیه‌سازی — بدون Device Owner"
+            }
+            item(this, "⏱", "آزمایش قفل (تایمر تست)", testDetail, "شروع") {
+                showTestTimerDialog()
             }
         }
         section("برنامه‌ها و سایت‌ها")
@@ -788,9 +819,24 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun renderNight() {
+    private fun renderNight(snapshot: GuardSnapshot) {
         configureSystemBars(lightIcons = false, statusColor = Color.BLACK, navColor = Color.BLACK)
-        if (showingNightScreen == true) return
+        val realNight = controller.isRealNightActive(snapshot)
+        val testOnly = snapshot.has(NativePolicy.TEST_LOCK) && !realNight
+        val simulated = testOnly && !controller.isDeviceOwner
+        val targetMode = when {
+            realNight -> NIGHT_MODE_REAL
+            simulated -> NIGHT_MODE_TEST_SIMULATED
+            else -> NIGHT_MODE_TEST_OWNER
+        }
+
+        if (showingNightScreen == true && nightScreenMode == targetMode) {
+            if (testOnly) {
+                nightCountdownView?.text = formatTestCountdown(snapshot)
+            }
+            return
+        }
+
         val outer = vertical().apply { setBackgroundColor(Color.BLACK) }
         fun applyNightPadding() {
             outer.setPadding(dp(27), topInset + dp(35), dp(27), bottomInset + dp(35))
@@ -798,22 +844,54 @@ class MainActivity : Activity() {
         applyNightPadding()
         attachInsets(outer) { applyNightPadding() }
 
+        if (simulated) {
+            val simBadge = text(
+                "شبیه‌سازی — بدون Device Owner",
+                12f,
+                Color.rgb(255, 209, 138),
+                true
+            ).apply {
+                gravity = Gravity.CENTER
+                background = shape(Color.rgb(58, 39, 16), 12)
+                setPadding(dp(12), dp(7), dp(12), dp(7))
+            }
+            outer.addView(simBadge, LinearLayout.LayoutParams(-2, -2).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                bottomMargin = dp(10)
+            })
+        }
+
         val top = text("☾", 72f, Color.rgb(119, 154, 231), true).apply { gravity = Gravity.CENTER }
         outer.addView(top, LinearLayout.LayoutParams(-1, 0, 1.2f))
+
+        val titleLabel = if (testOnly) "تایمر تست قفل" else "وقت استراحت است"
         outer.addView(
-            text("وقت استراحت است", 28f, Color.WHITE, true).apply { gravity = Gravity.CENTER }
+            text(titleLabel, 28f, Color.WHITE, true).apply { gravity = Gravity.CENTER }
         )
         space(outer, 10)
-        outer.addView(
-            text("گوشی تا ساعت ۰۵:۰۰ محدود می‌ماند.", 15f, Color.rgb(174, 187, 206)).apply {
-                gravity = Gravity.CENTER
-            }
-        )
+
+        val subtitleView = text(
+            if (testOnly) formatTestCountdown(snapshot) else "گوشی تا ساعت ۰۵:۰۰ محدود می‌ماند.",
+            15f,
+            Color.rgb(174, 187, 206)
+        ).apply {
+            gravity = Gravity.CENTER
+        }
+        outer.addView(subtitleView)
+        nightCountdownView = if (testOnly) subtitleView else null
+
         space(outer, 18)
         nightButton(outer, "☎   تماس ضروری") { dial() }
         nightButton(outer, "✉   ارسال پیامک") { sms() }
         nightButton(outer, "◷   آلارم") { safeStart(Intent(AlarmClock.ACTION_SET_ALARM)) }
-        nightButton(outer, "⌁   رمز فرد مورد اعتماد") { askRecovery() }
+        if (realNight) {
+            nightButton(outer, "⌁   رمز فرد مورد اعتماد") { askRecovery() }
+        }
+        // Show early exit button ONLY when TEST_LOCK is active and real night kiosk is NOT active
+        if (testOnly) {
+            val exitLabel = if (simulated) "✕   پایان پیش‌نمایش" else "✕   پایان تست"
+            nightButton(outer, exitLabel, Color.rgb(56, 30, 38)) { confirmEarlyExitTest() }
+        }
         space(outer, 28)
         outer.addView(
             text("تماس اضطراری اندروید همیشه باید در دسترس بماند.", 12f, Color.rgb(143, 157, 177))
@@ -822,13 +900,218 @@ class MainActivity : Activity() {
         outer.addView(View(this), LinearLayout.LayoutParams(1, 0, 0.6f))
         dayShell = null
         showingNightScreen = true
+        nightScreenMode = targetMode
         setContentView(outer)
     }
 
-    private fun nightButton(parent: LinearLayout, label: String, callback: () -> Unit) {
+    private fun formatTestCountdown(snapshot: GuardSnapshot): String {
+        val remaining = (snapshot.testLockEndSeconds - snapshot.nowSeconds).coerceAtLeast(0L)
+        val remainingText = when {
+            remaining <= 0L -> "در حال آزادسازی..."
+            remaining < 60L -> "$remaining ثانیه باقی‌مانده"
+            else -> "${(remaining + 59L) / 60L} دقیقه باقی‌مانده"
+        }
+        return "آزادسازی خودکار در ${clockTime(snapshot.testLockEndSeconds)} — $remainingText"
+    }
+
+    private fun showTestTimerDialog() {
+        val current = controller.snapshot(persistClock = false)
+        if (controller.isRealNightActive(current)) {
+            alert("در زمان قفل واقعی شب (۲۳ تا ۰۵) امکان شروع تایمر تست وجود ندارد.")
+            return
+        }
+        if (current.has(NativePolicy.TEST_LOCK)) {
+            alert("یک تایمر تست هم‌اکنون فعال است.")
+            return
+        }
+
+        val owner = controller.isDeviceOwner
+        val container = vertical().apply {
+            setPadding(dp(20), dp(12), dp(20), dp(8))
+        }
+
+        // Status banner distinguishing real Device Owner lock from simulation preview
+        val bannerText = if (owner) {
+            "حالت تست واقعی (Device Owner) — برنامه‌ها معلق می‌شوند و تا پایان تایمر در صفحه شب می‌مانید."
+        } else {
+            "شبیه‌سازی — بدون Device Owner: فقط صفحه شب و تایمر نمایش داده می‌شوند و برنامه‌های دیگر قفل نمی‌شوند."
+        }
+        val banner = text(bannerText, 12.5f, if (owner) GREEN else AMBER, true).apply {
+            background = shape(if (owner) GREEN_BG else AMBER_BG, 14)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        container.addView(banner, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) })
+
+        val input = textInput("یا مدت دلخواه (۱ تا ۱۲۰ دقیقه)").apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText("15")
+            setSelection(text.length)
+        }
+
+        val presets = listOf(5L, 15L, 30L, 60L)
+        val chipRow = row()
+        val chips = ArrayList<TextView>(presets.size)
+
+        fun updateChipSelection(selectedMinutes: Long?) {
+            for (i in presets.indices) {
+                val active = presets[i] == selectedMinutes
+                chips[i].background = shape(if (active) BLUE else PALE, 12)
+                chips[i].setTextColor(if (active) Color.WHITE else BLUE)
+            }
+        }
+
+        for (i in presets.indices) {
+            val minutes = presets[i]
+            val chip = text("$minutes دقیقه", 12.5f, BLUE, true).apply {
+                gravity = Gravity.CENTER
+                setPadding(dp(8), dp(10), dp(8), dp(10))
+                setOnClickListener {
+                    input.setText(minutes.toString())
+                    input.setSelection(input.text.length)
+                    updateChipSelection(minutes)
+                }
+            }
+            chipRow.addView(
+                chip,
+                LinearLayout.LayoutParams(0, -2, 1f).apply {
+                    if (i < presets.lastIndex) marginEnd = dp(6)
+                }
+            )
+            chips.add(chip)
+        }
+        updateChipSelection(15L)
+
+        container.addView(chipRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
+        container.addView(input, LinearLayout.LayoutParams(-1, -2))
+
+        showDialog(
+            AlertDialog.Builder(this)
+                .setTitle("تایمر تست قفل")
+                .setView(container)
+                .setNegativeButton("انصراف", null)
+                .setPositiveButton("شروع تست") { _, _ ->
+                    val raw = normalizeDigits(input.text.toString().trim())
+                    val minutes = raw.toLongOrNull()
+                    if (minutes == null ||
+                        minutes !in NativePolicy.MIN_TEST_DURATION_MINUTES..NativePolicy.MAX_TEST_DURATION_MINUTES
+                    ) {
+                        alert("لطفاً عددی بین ۱ تا ۱۲۰ دقیقه وارد کن.")
+                        return@setPositiveButton
+                    }
+                    runPolicyTask(
+                        work = { controller.startTestLock(minutes) },
+                        onDone = { latest ->
+                            render(latest)
+                            applyLockTaskState(latest)
+                            scheduleForegroundRefresh(latest)
+                        }
+                    )
+                }
+        )
+    }
+
+    // Tiered early exit policy: free in simulation, confirmation if unarmed DO, password if armed DO
+    private fun confirmEarlyExitTest() {
+        val current = controller.snapshot(persistClock = false)
+        if (controller.isRealNightActive(current) || !current.has(NativePolicy.TEST_LOCK)) {
+            render(current)
+            applyLockTaskState(current)
+            scheduleForegroundRefresh(current)
+            return
+        }
+
+        if (!controller.isDeviceOwner) {
+            executeStopTestLock()
+            return
+        }
+
+        if (!controller.store.armed) {
+            showDialog(
+                AlertDialog.Builder(this)
+                    .setTitle("پایان زودهنگام تست")
+                    .setMessage("تایمر تست متوقف شود و قفل آزمایشی برداشته شود؟")
+                    .setNegativeButton("انصراف", null)
+                    .setPositiveButton("بله، پایان تست") { _, _ ->
+                        executeStopTestLock()
+                    }
+            )
+            return
+        }
+
+        if (!GuardRuntime.isUserUnlocked(this)) {
+            alert("ابتدا قفل اولیه اندروید را باز کن.")
+            return
+        }
+        val code = textInput("رمز فرد مورد اعتماد", password = true)
+        showDialog(
+            AlertDialog.Builder(this)
+                .setTitle("پایان زودهنگام تست")
+                .setMessage("چون حالت سخت‌گیرانه فعال است، خروج زودهنگام فقط با رمز فرد مورد اعتماد (بدون مصرف سهمیه آزادی ۴۸ ساعته) یا انتظار تا پایان تایمر ممکن است.")
+                .setView(code)
+                .setNegativeButton("انصراف", null)
+                .setPositiveButton("تأیید و پایان تست") { _, _ ->
+                    val pw = code.text.toString().toCharArray()
+                    code.text.clear()
+                    runPolicyTask(
+                        work = {
+                            try {
+                                val store = SecretStore(applicationContext)
+                                when {
+                                    !store.isConfigured() ->
+                                        "رمز فرد مورد اعتماد تنظیم نشده است." to null
+                                    store.isLockedOut() ->
+                                        "تلاش‌های ناموفق زیاد بوده است؛ یک ساعت دیگر امتحان کن." to null
+                                    store.verify(pw) ->
+                                        null to controller.stopTestLock()
+                                    else ->
+                                        "رمز اشتباه است." to null
+                                }
+                            } finally {
+                                pw.fill('\u0000')
+                            }
+                        },
+                        onDone = { (errorMsg, latest) ->
+                            val resolved = latest ?: controller.snapshot(persistClock = false)
+                            render(resolved)
+                            applyLockTaskState(resolved)
+                            scheduleForegroundRefresh(resolved)
+                            if (errorMsg != null) alert(errorMsg)
+                        }
+                    )
+                }
+        )
+    }
+
+    private fun executeStopTestLock() {
+        runPolicyTask(
+            work = { controller.stopTestLock() },
+            onDone = { latest ->
+                render(latest)
+                applyLockTaskState(latest)
+                scheduleForegroundRefresh(latest)
+            }
+        )
+    }
+
+    private fun normalizeDigits(raw: String): String = buildString(raw.length) {
+        for (ch in raw) {
+            when (ch) {
+                in '۰'..'۹' -> append(('0'.code + (ch.code - '۰'.code)).toChar())
+                in '٠'..'٩' -> append(('0'.code + (ch.code - '٠'.code)).toChar())
+                else -> append(ch)
+            }
+        }
+    }
+
+    private fun nightButton(
+        parent: LinearLayout,
+        label: String,
+        fillColor: Int = Color.rgb(25, 34, 52),
+        callback: () -> Unit
+    ) {
         val b = text(label, 15f, Color.WHITE, true).apply {
             gravity = Gravity.CENTER
-            background = shape(Color.rgb(25, 34, 52), 16)
+            background = shape(fillColor, 16)
             setPadding(dp(16), dp(17), dp(16), dp(17))
             setOnClickListener { callback() }
         }
@@ -973,6 +1256,8 @@ class MainActivity : Activity() {
         return if (!dpm.isDeviceOwnerApp(packageName)) {
             runCatching {
                 controller.store.armed = false
+                controller.store.clearTestLock()
+                controller.store.testPoliciesApplied = false
                 PolicyScheduler.cancel(applicationContext)
             }
             "حالت Device Owner با موفقیت لغو شد. اکنون می‌توانید برنامه را بدون فکتوری‌ریست مدیریت یا حذف کنید."
@@ -1347,6 +1632,11 @@ class MainActivity : Activity() {
         return TIMESTAMP_FORMATTER.format(Instant.ofEpochSecond(seconds))
     }
 
+    private fun clockTime(seconds: Long): String {
+        if (seconds <= 0L) return "نامشخص"
+        return CLOCK_FORMATTER.format(Instant.ofEpochSecond(seconds))
+    }
+
     private fun safeStart(intent: Intent) {
         try {
             startActivity(intent)
@@ -1372,6 +1662,11 @@ class MainActivity : Activity() {
         private const val SECRET_EXIT_REQUIRED_TAPS = 7
         private const val SECRET_EXIT_TAP_WINDOW_MS = 3000L
 
+        private const val NIGHT_MODE_NONE = 0
+        private const val NIGHT_MODE_REAL = 1
+        private const val NIGHT_MODE_TEST_OWNER = 2
+        private const val NIGHT_MODE_TEST_SIMULATED = 3
+
         private val INK = Color.rgb(25, 36, 56)
         private val MUTED = Color.rgb(116, 129, 148)
         private val BLUE = Color.rgb(61, 101, 237)
@@ -1385,6 +1680,10 @@ class MainActivity : Activity() {
 
         private val TIMESTAMP_FORMATTER: DateTimeFormatter =
             DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm", Locale.forLanguageTag("fa-IR"))
+                .withZone(PrayerClock.zone)
+
+        private val CLOCK_FORMATTER: DateTimeFormatter =
+            DateTimeFormatter.ofPattern("HH:mm", Locale.forLanguageTag("fa-IR"))
                 .withZone(PrayerClock.zone)
     }
 }

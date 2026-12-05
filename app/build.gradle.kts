@@ -13,8 +13,8 @@ android {
         applicationId = "ir.yazd.guard"
         minSdk = 29
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.2.1-beta"
+        versionCode = 4
+        versionName = "0.2.2-beta"
     }
 
     androidResources {

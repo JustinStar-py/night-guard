@@ -13,11 +13,14 @@ object NativePolicy {
     const val BLOCK_SELECTED: Int = 8
     const val NIGHT_KIOSK: Int = 16
     const val SETTINGS_ALLOWED: Int = 32
+    const val TEST_LOCK: Int = 64
 
     const val NIGHT_START_MINUTE: Int = 23 * 60
     const val NIGHT_END_MINUTE: Int = 5 * 60
     const val PRAYER_WINDOW_HALF_SECONDS: Long = 1800L
     const val GRACE_DURATION_SECONDS: Long = 48L * 60L * 60L
+    const val MIN_TEST_DURATION_MINUTES: Long = 1L
+    const val MAX_TEST_DURATION_MINUTES: Long = 120L
 
     @JvmStatic
     fun evaluate(
@@ -25,7 +28,8 @@ object NativePolicy {
         noonSeconds: Long,
         yazdMinuteOfDay: Int,
         graceEndSeconds: Long,
-        clockSuspect: Boolean
+        clockSuspect: Boolean,
+        testLockEndSeconds: Long = 0L
     ): Int {
         require(yazdMinuteOfDay in 0..1439) { "Invalid minute of day" }
         val isNight = yazdMinuteOfDay >= NIGHT_START_MINUTE || yazdMinuteOfDay < NIGHT_END_MINUTE
@@ -33,6 +37,7 @@ object NativePolicy {
             nowSeconds >= noonSeconds - PRAYER_WINDOW_HALF_SECONDS &&
             nowSeconds < noonSeconds + PRAYER_WINDOW_HALF_SECONDS
         val isGrace = !clockSuspect && graceEndSeconds > nowSeconds
+        val isTestLock = testLockEndSeconds > nowSeconds
 
         var flags = 0
         if (isNight) flags = flags or NIGHT
@@ -41,6 +46,7 @@ object NativePolicy {
         if (!isGrace) flags = flags or BLOCK_SELECTED
         if (isNight && !isGrace) flags = flags or NIGHT_KIOSK
         if (isPrayerWindow && !isNight && !clockSuspect) flags = flags or SETTINGS_ALLOWED
+        if (isTestLock) flags = flags or TEST_LOCK
         return flags
     }
 
