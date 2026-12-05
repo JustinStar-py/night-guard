@@ -1,4 +1,4 @@
-import ir.yazd.guard.NativePolicy
+import ir.night.guard.NativePolicy
 
 fun main() {
     fun flags(

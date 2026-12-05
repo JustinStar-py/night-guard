@@ -1,4 +1,4 @@
-package ir.yazd.guard
+package ir.night.guard
 
 import android.app.AlarmManager
 import android.app.PendingIntent
@@ -50,11 +50,11 @@ class PolicyCoordinator(context: Context) {
         get() = dpm?.isDeviceOwnerApp(appContext.packageName) == true
 
     fun snapshot(persistClock: Boolean = false): GuardSnapshot {
-        val yazd = PrayerClock.nowInYazd()
+        val tehran = PrayerClock.nowInTehran()
         val now = System.currentTimeMillis() / 1000L
-        val noon = PrayerClock.noonEpochSeconds(store, yazd.toLocalDate(), persistEstimate = persistClock)
+        val noon = PrayerClock.noonEpochSeconds(store, tehran.toLocalDate(), persistEstimate = persistClock)
         val suspect = store.clockSuspect(persistCheckpoint = persistClock)
-        val minute = yazd.hour * 60 + yazd.minute
+        val minute = tehran.hour * 60 + tehran.minute
         val testEnd = store.testLockEndSeconds
         val flags = NativePolicy.evaluate(now, noon, minute, store.graceEndSeconds, suspect, testEnd)
         return GuardSnapshot(flags, noon, now, suspect, NativePolicy.available, testEnd)
@@ -463,7 +463,7 @@ class PolicyCoordinator(context: Context) {
 }
 
 object PolicyScheduler {
-    const val ACTION = "ir.yazd.guard.POLICY_ALARM"
+    const val ACTION = "ir.night.guard.POLICY_ALARM"
     private const val REQUEST_CODE = 1001
 
     @Volatile

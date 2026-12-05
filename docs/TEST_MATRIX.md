@@ -31,7 +31,7 @@ Mark actual test outcome with PASS/FAIL and attach logs/screenshots. **Not execu
 | ADMIN-01 | Force Stop / Clear Storage / Uninstall | Normal Settings cannot remove managed app |
 | ADMIN-02 | Safe Mode and USB Debugging settings | Restrictions active in device owner mode |
 | ADMIN-03 | New user/guest/private profile creation | Creation blocked where supported |
-| TIME-01 | Change timezone without moving location | Yazd noon / sleep logic unchanged |
+| TIME-01 | Change timezone without moving location | Tehran noon / sleep logic unchanged |
 | TIME-02 | Force wall clock backward and forward | Suspicion recorded; no illicit grace or management |
 | TIME-03 | Disconnect Internet, API outage | Offline noon approximation; warnings, not a false API claim |
 | TIME-04 | API answers implausible noon | Reject API data and use offline estimate |
@@ -39,7 +39,7 @@ Mark actual test outcome with PASS/FAIL and attach logs/screenshots. **Not execu
 | SECRET-02 | Enter code again during grace | Expiry does not move |
 | SECRET-03 | Reuse after grace but before next noon | Denied |
 | SECRET-04 | Reuse during first noon starting after grace | Accepted once for another 48h |
-| NOON-01 | ±30m from verified Yazd noon | Management open only in intended window |
+| NOON-01 | ±30m from verified Tehran noon | Management open only in intended window |
 | NOON-02 | Remove app at noon with Device Owner | Only claim supported if offboarding and uninstall both succeed |
 | SAFE-01 | Policy evaluation offline / without network | Deterministic Kotlin policy core enforces rules cleanly |
 | SAFE-02 | Failed/unreachable Private DNS host | Warn; phone/SMS remain possible; no unreported success |

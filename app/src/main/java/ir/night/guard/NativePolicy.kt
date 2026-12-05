@@ -1,4 +1,4 @@
-package ir.yazd.guard
+package ir.night.guard
 
 /**
  * Deterministic policy core implemented entirely in Kotlin.
@@ -26,13 +26,13 @@ object NativePolicy {
     fun evaluate(
         nowSeconds: Long,
         noonSeconds: Long,
-        yazdMinuteOfDay: Int,
+        tehranMinuteOfDay: Int,
         graceEndSeconds: Long,
         clockSuspect: Boolean,
         testLockEndSeconds: Long = 0L
     ): Int {
-        require(yazdMinuteOfDay in 0..1439) { "Invalid minute of day" }
-        val isNight = yazdMinuteOfDay >= NIGHT_START_MINUTE || yazdMinuteOfDay < NIGHT_END_MINUTE
+        require(tehranMinuteOfDay in 0..1439) { "Invalid minute of day" }
+        val isNight = tehranMinuteOfDay >= NIGHT_START_MINUTE || tehranMinuteOfDay < NIGHT_END_MINUTE
         val isPrayerWindow = noonSeconds > 0L &&
             nowSeconds >= noonSeconds - PRAYER_WINDOW_HALF_SECONDS &&
             nowSeconds < noonSeconds + PRAYER_WINDOW_HALF_SECONDS

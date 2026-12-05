@@ -1,4 +1,4 @@
-package ir.yazd.guard
+package ir.night.guard
 
 import android.Manifest
 import android.animation.ValueAnimator
@@ -790,9 +790,9 @@ class MainActivity : Activity() {
         section("وضعیت امروز")
         card {
             val sourceLabel = if (controller.store.prayerSource == PrayerClock.SOURCE_AVINY) {
-                "اذان ظهر یزد (آنلاین)"
+                "اذان ظهر تهران (آنلاین)"
             } else {
-                "اذان ظهر یزد (برآورد آفلاین)"
+                "اذان ظهر تهران (برآورد آفلاین)"
             }
             item(this, "◉", sourceLabel, timestamp(s.noonSeconds), "جزئیات") {
                 alert("تنظیمات از ۳۰ دقیقه پیش از اذان ظهر تا ۳۰ دقیقه بعد از آن قابل تغییر هستند.")
@@ -828,7 +828,7 @@ class MainActivity : Activity() {
                 alert("قفل خواب از ساعت ۲۳ تا ۰۵ فعال می‌شود. تغییر قوانین فقط در پنجره ظهر امکان‌پذیر است.")
             }
             divider(this)
-            item(this, "☀", "پنجره تنظیمات", "نیم ساعت قبل و بعد از اذان ظهر یزد", "اطلاعات") {
+            item(this, "☀", "پنجره تنظیمات", "نیم ساعت قبل و بعد از اذان ظهر تهران", "اطلاعات") {
                 alert("در این یک ساعت، قوانین قابل تغییرند؛ قفل‌ها خودکار خاموش نمی‌شوند.")
             }
             divider(this)

@@ -1,4 +1,4 @@
-package ir.yazd.guard
+package ir.night.guard
 
 import android.os.SystemClock
 import android.util.Log
@@ -27,7 +27,7 @@ object PrayerClock {
 
     private const val TAG = "PrayerClock"
     private const val API = "https://prayer.aviny.com/api/prayertimes/892"
-    private const val YAZD_LONGITUDE = 54.36
+    private const val TEHRAN_LONGITUDE = 51.42
     private const val MAX_API_DRIFT_SECONDS = 15L * 60L
     private const val RETRY_BACKOFF_MS = 30L * 60_000L
     private const val MAX_RESPONSE_CHARS = 65_536
@@ -35,11 +35,11 @@ object PrayerClock {
     private val TIME_REGEX = Regex("(\\d{1,2}):(\\d{2})(?::(\\d{2}))?")
     private val lastAttemptElapsedMs = AtomicLong(0L)
 
-    fun nowInYazd(): ZonedDateTime = ZonedDateTime.now(zone)
+    fun nowInTehran(): ZonedDateTime = ZonedDateTime.now(zone)
 
     fun noonEpochSeconds(
         store: GuardStore,
-        day: LocalDate = nowInYazd().toLocalDate(),
+        day: LocalDate = nowInTehran().toLocalDate(),
         persistEstimate: Boolean = true
     ): Long {
         val dayKey = day.toString()
@@ -64,7 +64,7 @@ object PrayerClock {
                 0.014615 * cos(2 * gamma) -
                 0.040849 * sin(2 * gamma)
             )
-        val minutes = 720.0 - 4.0 * YAZD_LONGITUDE - eot + 3.5 * 60.0
+        val minutes = 720.0 - 4.0 * TEHRAN_LONGITUDE - eot + 3.5 * 60.0
         return day.atStartOfDay(zone).plusSeconds((minutes * 60.0).roundToLong()).toEpochSecond()
     }
 
@@ -74,7 +74,7 @@ object PrayerClock {
      * Returns true only when stored prayer noon actually changed.
      */
     fun refreshFromAviny(store: GuardStore): Boolean {
-        val today = nowInYazd().toLocalDate()
+        val today = nowInTehran().toLocalDate()
         val todayKey = today.toString()
         if (store.prayerDay == todayKey && store.prayerSource == SOURCE_AVINY && store.prayerNoonSeconds > 0L) {
             return false
@@ -105,11 +105,11 @@ object PrayerClock {
             val proposed = today.atTime(time).atZone(zone).toEpochSecond()
             val approx = estimatedNoon(today)
             if (abs(proposed - approx) > MAX_API_DRIFT_SECONDS) {
-                Log.w(TAG, "API 892 noon differs from Yazd estimate; ignored")
+                Log.w(TAG, "API 892 noon differs from Tehran estimate; ignored")
                 return false
             }
             // Do not allow a delayed network reply to overwrite another day's time.
-            if (nowInYazd().toLocalDate() != today) return false
+            if (nowInTehran().toLocalDate() != today) return false
             val changed = store.prayerDay != todayKey ||
                 store.prayerNoonSeconds != proposed ||
                 store.prayerSource != SOURCE_AVINY

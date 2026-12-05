@@ -1,4 +1,4 @@
-package ir.yazd.guard
+package ir.night.guard
 
 import android.app.Application
 

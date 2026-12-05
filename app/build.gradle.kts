@@ -6,11 +6,11 @@ plugins {
 }
 
 android {
-    namespace = "ir.yazd.guard"
+    namespace = "ir.night.guard"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "ir.yazd.guard"
+        applicationId = "ir.night.guard"
         minSdk = 29
         targetSdk = 36
         versionCode = 5
