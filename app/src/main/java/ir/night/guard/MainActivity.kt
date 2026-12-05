@@ -1,6 +1,9 @@
 package ir.night.guard
 
 import android.Manifest
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.TimeInterpolator
 import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.ActivityManager
@@ -10,6 +13,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Canvas
@@ -17,9 +21,11 @@ import android.graphics.Color
 import android.graphics.ColorFilter
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.RadialGradient
 import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
@@ -36,12 +42,13 @@ import android.provider.Settings
 import android.telephony.SmsManager
 import android.text.InputType
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.animation.DecelerateInterpolator
-import android.view.animation.OvershootInterpolator
+import android.view.animation.PathInterpolator
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -50,12 +57,58 @@ import java.time.Duration
 import java.time.Instant
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 /** Native Kotlin UI. Restrictive system policies require separate Device Owner provisioning. */
 class MainActivity : Activity() {
+    private enum class MotionTier { OFF, LITE, FULL }
+
+    private data class PageTransitionKey(
+        val page: Int,
+        val subState: Int,
+        val onboardingStep: Int
+    ) {
+        fun serialize(): String = "$page:$subState:$onboardingStep"
+
+        companion object {
+            fun deserialize(raw: String?): PageTransitionKey? {
+                val parts = raw?.split(':') ?: return null
+                if (parts.size != 3) return null
+                val p = parts[0].toIntOrNull() ?: return null
+                val s = parts[1].toIntOrNull() ?: return null
+                val o = parts[2].toIntOrNull() ?: return null
+                return PageTransitionKey(p, s, o)
+            }
+        }
+    }
+
+    private data class PermissionStatus(
+        val admin: Boolean,
+        val owner: Boolean,
+        val exact: Boolean,
+        val battery: Boolean,
+        val sms: Boolean,
+        val notifications: Boolean
+    ) {
+        val readyCount: Int
+            get() = listOf(admin, owner, exact, battery, sms, notifications).count { it }
+        val totalCount: Int
+            get() = 6
+        val ratio: Float
+            get() = readyCount.toFloat() / totalCount.toFloat()
+    }
+
     private lateinit var controller: PolicyCoordinator
     private lateinit var root: LinearLayout
+
+    private var powerManager: PowerManager? = null
+    private var backdropDrawable: AppBackdropDrawable? = null
 
     private var dayShell: LinearLayout? = null
     private var dayScroll: ScrollView? = null
@@ -68,6 +121,19 @@ class MainActivity : Activity() {
     // Tracks active night screen variant so test countdown updates in-place and transitions cleanly at 23:00
     private var nightScreenMode: Int = NIGHT_MODE_NONE
     private var nightCountdownView: TextView? = null
+
+    // Hero breathing animation state (Home tab only, max 3 cycles)
+    private var heroCardView: View? = null
+    private var heroMoonView: View? = null
+    private var heroBreathAnimator: ValueAnimator? = null
+
+    // Page transition guard preserved across render() calls and savedInstanceState
+    private var lastAnimatedPageKey: PageTransitionKey? = null
+    private var subState = 0
+    private var onboardingStep = 0
+
+    private val springInterpolator = SpringInterpolator()
+    private val easeOutInterpolator = PathInterpolator(0.22f, 1f, 0.36f, 1f)
 
     private var activeDialog: AlertDialog? = null
     private var page = 0
@@ -91,6 +157,58 @@ class MainActivity : Activity() {
     // Keep night-screen dialogs dark even if day theme is set to light
     private fun dialogPalette(): Palette =
         if (showingNightScreen == true) Palette.DarkPalette else Palette.current
+
+    // Live motion tier evaluated on demand from system animator toggle, RAM class, and battery saver
+    private fun currentMotionTier(): MotionTier {
+        if (!ValueAnimator.areAnimatorsEnabled()) return MotionTier.OFF
+        val powerSave = powerManager?.isPowerSaveMode == true
+        if (isLowRamDevice || powerSave) return MotionTier.LITE
+        return MotionTier.FULL
+    }
+
+    private fun stopHeroBreathing() {
+        heroBreathAnimator?.cancel()
+        heroBreathAnimator = null
+        heroCardView?.apply {
+            scaleX = 1f
+            scaleY = 1f
+        }
+        heroMoonView?.alpha = 1f
+    }
+
+    private fun stopAllMotion() {
+        stopHeroBreathing()
+        dayShell?.let { shell ->
+            shell.animate().cancel()
+            shell.alpha = 1f
+        }
+        if (::root.isInitialized) {
+            for (i in 0 until root.childCount) {
+                val child = root.getChildAt(i)
+                child.animate().cancel()
+                child.alpha = 1f
+                child.translationY = 0f
+                child.scaleX = 1f
+                child.scaleY = 1f
+            }
+        }
+        for (cell in navCells) {
+            cell.animate().cancel()
+            cell.scaleX = 1f
+            cell.scaleY = 1f
+        }
+    }
+
+    // Subtle native haptic confirmation without requiring VIBRATE permission
+    private fun performSubtleHaptic(confirm: Boolean = true) {
+        val target = window?.decorView ?: return
+        val code = if (confirm && Build.VERSION.SDK_INT >= 30) {
+            HapticFeedbackConstants.CONFIRM
+        } else {
+            HapticFeedbackConstants.KEYBOARD_TAP
+        }
+        runCatching { target.performHapticFeedback(code) }
+    }
 
     private val refreshTick = Runnable {
         if (!isUiActive()) return@Runnable
@@ -119,11 +237,21 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         density = resources.displayMetrics.density
         isLowRamDevice = getSystemService(ActivityManager::class.java)?.isLowRamDevice == true
+        powerManager = getSystemService(PowerManager::class.java)
         controller = GuardRuntime.coordinator(this)
         Palette.current = if (controller.store.themeMode == GuardStore.THEME_LIGHT) {
             Palette.LightPalette
         } else {
             Palette.DarkPalette
+        }
+
+        if (savedInstanceState != null) {
+            page = savedInstanceState.getInt(STATE_PAGE, 0).coerceIn(0, 3)
+            subState = savedInstanceState.getInt(STATE_SUB_STATE, 0)
+            onboardingStep = savedInstanceState.getInt(STATE_ONBOARDING_STEP, 0)
+            lastAnimatedPageKey = PageTransitionKey.deserialize(
+                savedInstanceState.getString(STATE_PAGE_GUARD_KEY)
+            )
         }
 
         window.decorView.layoutDirection = View.LAYOUT_DIRECTION_RTL
@@ -132,12 +260,22 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 30) {
             window.setDecorFitsSystemWindows(false)
         }
-        window.setBackgroundDrawable(appBackdrop(Palette.current))
+        applyWindowBackdrop(Palette.current)
 
         createNotificationChannel()
         render()
         if (savedInstanceState == null && showingNightScreen != true) {
             requestNotificationPermissionIfNeeded()
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt(STATE_PAGE, page)
+        outState.putInt(STATE_SUB_STATE, subState)
+        outState.putInt(STATE_ONBOARDING_STEP, onboardingStep)
+        lastAnimatedPageKey?.let {
+            outState.putString(STATE_PAGE_GUARD_KEY, it.serialize())
         }
     }
 
@@ -177,11 +315,13 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        stopAllMotion()
         super.onPause()
         GuardRuntime.mainHandler.removeCallbacks(refreshTick)
     }
 
     override fun onDestroy() {
+        stopAllMotion()
         GuardRuntime.mainHandler.removeCallbacks(refreshTick)
         activeDialog?.dismiss()
         activeDialog = null
@@ -249,7 +389,13 @@ class MainActivity : Activity() {
 
     private fun scheduleForegroundRefresh(snapshot: GuardSnapshot = controller.snapshot(persistClock = false)) {
         GuardRuntime.mainHandler.removeCallbacks(refreshTick)
-        val delayMs = PolicyScheduler.nextUiRefreshDelayMillis(snapshot, controller.store)
+        var delayMs = PolicyScheduler.nextUiRefreshDelayMillis(snapshot, controller.store)
+        // Minute-by-minute foreground refresh on Home tab in day mode for countdown bar & dusk tint
+        if (!controller.isKioskActive(snapshot) && page == 0) {
+            val nowMs = System.currentTimeMillis()
+            val toNextMinute = (60_000L - (nowMs % 60_000L)) + 250L
+            delayMs = minOf(delayMs, toNextMinute.coerceIn(1_000L, 60_250L))
+        }
         GuardRuntime.mainHandler.postDelayed(refreshTick, delayMs)
     }
 
@@ -306,7 +452,24 @@ class MainActivity : Activity() {
 
     private fun strokePx(dpVal: Float = 0.75f): Int = maxOf(1, (dpVal * density).roundToInt())
 
-    private fun appBackdrop(palette: Palette): Drawable = AppBackdropDrawable(palette)
+    private fun appBackdrop(palette: Palette, tehranHour: Int = PrayerClock.nowInTehran().hour): AppBackdropDrawable =
+        AppBackdropDrawable(palette, tehranHour)
+
+    private fun applyWindowBackdrop(palette: Palette) {
+        val drawable = appBackdrop(palette, PrayerClock.nowInTehran().hour)
+        backdropDrawable = drawable
+        window.setBackgroundDrawable(drawable)
+    }
+
+    private fun syncBackdropAmbient() {
+        val hour = PrayerClock.nowInTehran().hour
+        val current = backdropDrawable
+        if (current == null || current.palette != p) {
+            applyWindowBackdrop(p)
+        } else {
+            current.updateHour(hour)
+        }
+    }
 
     // Builds a Liquid Glass surface: translucent fill, 0.75dp hairline stroke, and optional 40dp top sheen
     private fun glass(
@@ -385,17 +548,17 @@ class MainActivity : Activity() {
         }
     }
 
-    // Spring scale feedback (0.97) respecting reduced-motion and low-RAM devices; always returns false
-    private fun pressable(target: View): View {
+    // Tiered press feedback sized to element class; OFF skips scale, LITE omits overshoot, FULL uses spring
+    private fun pressable(target: View, pressScale: Float = SCALE_ROW): View {
         target.setOnTouchListener { v, event ->
-            val animEnabled = !isLowRamDevice && ValueAnimator.areAnimatorsEnabled()
+            val tier = currentMotionTier()
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    if (animEnabled) {
+                    if (tier != MotionTier.OFF) {
                         v.animate().cancel()
                         v.animate()
-                            .scaleX(0.97f)
-                            .scaleY(0.97f)
+                            .scaleX(pressScale)
+                            .scaleY(pressScale)
                             .setDuration(90L)
                             .setInterpolator(DecelerateInterpolator())
                             .start()
@@ -403,16 +566,27 @@ class MainActivity : Activity() {
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     v.animate().cancel()
-                    if (animEnabled) {
-                        v.animate()
-                            .scaleX(1f)
-                            .scaleY(1f)
-                            .setDuration(200L)
-                            .setInterpolator(OvershootInterpolator(2f))
-                            .start()
-                    } else {
-                        v.scaleX = 1f
-                        v.scaleY = 1f
+                    when (tier) {
+                        MotionTier.FULL -> {
+                            v.animate()
+                                .scaleX(1f)
+                                .scaleY(1f)
+                                .setDuration(260L)
+                                .setInterpolator(springInterpolator)
+                                .start()
+                        }
+                        MotionTier.LITE -> {
+                            v.animate()
+                                .scaleX(1f)
+                                .scaleY(1f)
+                                .setDuration(150L)
+                                .setInterpolator(easeOutInterpolator)
+                                .start()
+                        }
+                        MotionTier.OFF -> {
+                            v.scaleX = 1f
+                            v.scaleY = 1f
+                        }
                     }
                 }
             }
@@ -518,7 +692,7 @@ class MainActivity : Activity() {
         }
         wrap.addView(act, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
         wrap.setOnClickListener { callback() }
-        pressable(wrap)
+        pressable(wrap, SCALE_ROW)
         parent.addView(wrap)
     }
 
@@ -548,17 +722,41 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun readPermissionStatus(): PermissionStatus {
+        val dpm = getSystemService(DevicePolicyManager::class.java)
+        val receiver = ComponentName(this, GuardAdminReceiver::class.java)
+        val admin = dpm?.isAdminActive(receiver) == true
+        val owner = dpm?.isDeviceOwnerApp(packageName) == true
+        val exact = Build.VERSION.SDK_INT < 31 ||
+            getSystemService(AlarmManager::class.java)?.canScheduleExactAlarms() == true
+        val battery = powerManager?.isIgnoringBatteryOptimizations(packageName) == true
+        val sms = checkSelfPermission(Manifest.permission.SEND_SMS) ==
+            PackageManager.PERMISSION_GRANTED
+        val notifications = isNotificationPermissionGranted()
+        return PermissionStatus(admin, owner, exact, battery, sms, notifications)
+    }
+
     private fun render(snapshot: GuardSnapshot = controller.snapshot(persistClock = false)) {
         if (controller.isKioskActive(snapshot)) {
             renderNight(snapshot)
             return
         }
         ensureDayShell()
+        syncBackdropAmbient()
         configureSystemBars(
             lightIcons = !p.isDark,
             statusColor = Color.TRANSPARENT,
             navColor = Color.TRANSPARENT
         )
+        if (page != 0) {
+            stopHeroBreathing()
+            heroCardView = null
+            heroMoonView = null
+        }
+
+        val currentKey = PageTransitionKey(page, subState, onboardingStep)
+        val pageChanged = currentKey != lastAnimatedPageKey
+
         root.removeAllViews()
         header()
         when (page) {
@@ -567,7 +765,108 @@ class MainActivity : Activity() {
             2 -> permissions()
             3 -> progress()
         }
-        updateNavSelection()
+        updateNavSelection(animated = pageChanged)
+
+        if (pageChanged) {
+            lastAnimatedPageKey = currentKey
+            animatePageEntrance(root)
+            if (page == 0) {
+                startHeroBreathing()
+            }
+        }
+    }
+
+    // Staggered card entrance executed strictly on page root and strictly when PageTransitionKey changes
+    private fun animatePageEntrance(container: LinearLayout) {
+        val tier = currentMotionTier()
+        if (tier == MotionTier.OFF) return
+        val startIndex = 1 // Keep top brand header anchored across tab switches
+        if (container.childCount <= startIndex) return
+
+        if (tier == MotionTier.LITE) {
+            for (i in startIndex until container.childCount) {
+                val child = container.getChildAt(i)
+                child.animate().cancel()
+                child.alpha = 0.72f
+                child.translationY = 0f
+                child.animate()
+                    .alpha(1f)
+                    .setDuration(150L)
+                    .setInterpolator(easeOutInterpolator)
+                    .start()
+            }
+            return
+        }
+
+        val slidePx = dp(12).toFloat()
+        val maxStaggered = minOf(container.childCount, startIndex + 7)
+        for (i in startIndex until container.childCount) {
+            val child = container.getChildAt(i)
+            child.animate().cancel()
+            val slot = (i - startIndex).coerceAtMost(maxStaggered - startIndex)
+            child.alpha = 0f
+            child.translationY = slidePx
+            child.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .setStartDelay(slot * 36L)
+                .setDuration(260L)
+                .setInterpolator(easeOutInterpolator)
+                .start()
+        }
+    }
+
+    // Gentle 3-cycle breathing on Home hero card; FULL tier only, stopped on pause/night/low-RAM/power-save
+    private fun startHeroBreathing() {
+        stopHeroBreathing()
+        if (currentMotionTier() != MotionTier.FULL) return
+        if (showingNightScreen == true || page != 0) return
+        if (heroCardView == null) return
+
+        val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = HERO_BREATH_HALF_CYCLE_MS
+            repeatMode = ValueAnimator.REVERSE
+            repeatCount = HERO_BREATH_REPEAT_COUNT // 6 half-cycles = exactly 3 full breath cycles
+            interpolator = easeOutInterpolator
+            addUpdateListener { anim ->
+                val v = anim.animatedValue as Float
+                val scale = 1f + (0.011f * v)
+                heroCardView?.scaleX = scale
+                heroCardView?.scaleY = scale
+                heroMoonView?.alpha = 0.88f + (0.12f * v)
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    if (heroBreathAnimator === animation) {
+                        heroBreathAnimator = null
+                    }
+                    heroCardView?.scaleX = 1f
+                    heroCardView?.scaleY = 1f
+                    heroMoonView?.alpha = 1f
+                }
+
+                override fun onAnimationCancel(animation: Animator) {
+                    heroCardView?.scaleX = 1f
+                    heroCardView?.scaleY = 1f
+                    heroMoonView?.alpha = 1f
+                }
+            })
+        }
+        heroBreathAnimator = animator
+        animator.start()
+    }
+
+    private fun animateThemeTransition() {
+        val tier = currentMotionTier()
+        if (tier == MotionTier.OFF) return
+        val shell = dayShell ?: return
+        shell.animate().cancel()
+        shell.alpha = if (tier == MotionTier.FULL) 0.62f else 0.80f
+        shell.animate()
+            .alpha(1f)
+            .setDuration(if (tier == MotionTier.FULL) 240L else 140L)
+            .setInterpolator(easeOutInterpolator)
+            .start()
     }
 
     private fun ensureDayShell() {
@@ -655,9 +954,10 @@ class MainActivity : Activity() {
                     page = i
                     dayScroll?.scrollTo(0, 0)
                     render()
+                    scheduleForegroundRefresh()
                 }
             }
-            pressable(cell)
+            pressable(cell, SCALE_PILL)
             // Add spacing strictly between cells to keep capsule symmetry
             bar.addView(
                 cell,
@@ -675,7 +975,7 @@ class MainActivity : Activity() {
         return bar
     }
 
-    private fun updateNavSelection() {
+    private fun updateNavSelection(animated: Boolean = false) {
         for (i in navCells.indices) {
             val selected = i == page
             navCells[i].background = if (selected) {
@@ -694,6 +994,18 @@ class MainActivity : Activity() {
             navIcons[i].setTextColor(if (selected) p.blueText else p.muted)
             navLabels[i].setTextColor(if (selected) p.blueText else p.muted)
             navLabels[i].typeface = if (selected) boldTypeface else regularTypeface
+        }
+        if (animated && page in navCells.indices && currentMotionTier() == MotionTier.FULL) {
+            val activeCell = navCells[page]
+            activeCell.animate().cancel()
+            activeCell.scaleX = 0.88f
+            activeCell.scaleY = 0.88f
+            activeCell.animate()
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(300L)
+                .setInterpolator(springInterpolator)
+                .start()
         }
     }
 
@@ -719,7 +1031,12 @@ class MainActivity : Activity() {
     }
 
     private fun home(s: GuardSnapshot) {
-        // Neutral Liquid Glass hero card with subtle gradient; accents live on icon and status pill
+        val phaseFraction = computeMoonPhaseFraction(s.nowSeconds)
+        val phaseLabel = moonPhasePersianLabel(phaseFraction)
+        val tehranNow = PrayerClock.nowInTehran()
+        val minuteOfDay = tehranNow.hour * 60 + tehranNow.minute
+
+        // Neutral Liquid Glass hero card with real moon phase and thin minute-by-minute countdown bar
         val hero = vertical().apply {
             background = glassGradient(
                 radiusDp = R_CARD,
@@ -731,7 +1048,22 @@ class MainActivity : Activity() {
             setPadding(dp(24), dp(24), dp(24), dp(24))
             elevation = 0f
         }
-        hero.addView(text("☾  برنامه خواب", 16f, p.blueText, true))
+        val heroTop = row()
+        val heroTitleCol = vertical()
+        heroTitleCol.addView(text("☾  برنامه خواب", 16f, p.blueText, true))
+        heroTitleCol.addView(text("فاز امشب: $phaseLabel", 12f, p.muted))
+        heroTop.addView(heroTitleCol, LinearLayout.LayoutParams(0, -2, 1f))
+
+        val moonView = MoonPhaseView(
+            context = this,
+            phase = phaseFraction,
+            litColor = if (p.isDark) Color.rgb(226, 236, 255) else p.blue,
+            unlitColor = if (p.isDark) Color.rgb(18, 26, 46) else Color.rgb(214, 224, 245),
+            rimColor = p.blueRim
+        )
+        heroTop.addView(moonView, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginStart = dp(12) })
+        hero.addView(heroTop, LinearLayout.LayoutParams(-1, -2))
+
         space(hero, 12)
         hero.addView(text("۲۳:۰۰   —   ۰۵:۰۰", 32f, p.ink, true))
         space(hero, 8)
@@ -743,6 +1075,35 @@ class MainActivity : Activity() {
                 p.heroSub
             )
         )
+
+        // Thin minute-by-minute countdown bar to 23:00 (day mode only, never seconds)
+        space(hero, 14)
+        val countdownInfo = formatSleepCountdown(minuteOfDay, s.has(NativePolicy.GRACE_ACTIVE))
+        hero.addView(text(countdownInfo.first, 12f, p.muted))
+        space(hero, 6)
+        val barTrack = row().apply {
+            background = glass(
+                radiusDp = 6,
+                fill = p.glassInner,
+                stroke = Color.TRANSPARENT,
+                sheen = false
+            )
+            clipToOutline = true
+        }
+        val fillWeight = countdownInfo.second.coerceIn(0.02f, 1f)
+        val barColor = if (tehranNow.hour >= 19) p.amber else p.blue
+        val barFill = View(this).apply {
+            background = GradientDrawable().apply {
+                setColor(barColor)
+                cornerRadius = dpf(6f)
+            }
+        }
+        barTrack.addView(barFill, LinearLayout.LayoutParams(0, dp(4), fillWeight))
+        if (fillWeight < 1f) {
+            barTrack.addView(View(this), LinearLayout.LayoutParams(0, dp(4), 1f - fillWeight))
+        }
+        hero.addView(barTrack, LinearLayout.LayoutParams(-1, dp(4)))
+
         space(hero, 16)
         val ownerReady = controller.isDeviceOwner
         val state = text(
@@ -762,6 +1123,8 @@ class MainActivity : Activity() {
             elevation = 0f
         }
         hero.addView(state, LinearLayout.LayoutParams(-2, -2))
+        heroCardView = hero
+        heroMoonView = moonView
         root.addView(hero, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(16) })
 
         if (s.clockSuspect) {
@@ -807,18 +1170,85 @@ class MainActivity : Activity() {
             ) {
                 page = 1
                 render()
+                scheduleForegroundRefresh()
             }
         }
+        val permStatus = readPermissionStatus()
         card(fill = p.pale, stroke = p.blueRim) {
-            addView(text("دسترسی‌های لازم", 16f, p.ink, true))
-            space(this, 4)
-            addView(text("با یک لمس، مستقیم به تنظیمات اندروید برو.", 13f, p.muted))
+            val headRow = row()
+            val ring = ReadinessRingView(
+                context = this@MainActivity,
+                ratio = permStatus.ratio,
+                label = "${permStatus.readyCount}/${permStatus.totalCount}",
+                trackColor = p.glassInner,
+                fillColor = if (permStatus.readyCount == permStatus.totalCount) p.green else p.blueText,
+                textColor = p.ink,
+                labelTypeface = boldTypeface
+            )
+            headRow.addView(ring, LinearLayout.LayoutParams(dp(52), dp(52)).apply { marginEnd = dp(12) })
+            val copy = vertical()
+            copy.addView(text("دسترسی‌های لازم", 16f, p.ink, true))
+            space(copy, 2)
+            copy.addView(
+                text(
+                    if (permStatus.readyCount == permStatus.totalCount) {
+                        "همه ${permStatus.totalCount} دسترسی آماده است."
+                    } else {
+                        "${permStatus.readyCount} از ${permStatus.totalCount} مورد آماده؛ با یک لمس به تنظیمات برو."
+                    },
+                    13f,
+                    p.muted
+                )
+            )
+            headRow.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(headRow, LinearLayout.LayoutParams(-1, -2))
             space(this, 12)
             buttonIn(this, "بررسی دسترسی‌ها", true) {
                 page = 2
                 render()
+                scheduleForegroundRefresh()
             }
         }
+    }
+
+    private fun formatSleepCountdown(minuteOfDay: Int, graceActive: Boolean): Pair<String, Float> {
+        val dayStart = NativePolicy.NIGHT_END_MINUTE // 05:00 = 300
+        val dayEnd = NativePolicy.NIGHT_START_MINUTE // 23:00 = 1380
+        val awakeSpan = (dayEnd - dayStart).toFloat() // 1080 minutes
+        if (minuteOfDay in dayStart until dayEnd) {
+            val elapsed = minuteOfDay - dayStart
+            val remaining = dayEnd - minuteOfDay
+            val hours = remaining / 60
+            val mins = remaining % 60
+            val label = when {
+                hours > 0 && mins > 0 -> "تا قفل ۲۳:۰۰: $hours ساعت و $mins دقیقه"
+                hours > 0 -> "تا قفل ۲۳:۰۰: $hours ساعت"
+                else -> "تا قفل ۲۳:۰۰: $mins دقیقه"
+            }
+            return label to (elapsed / awakeSpan).coerceIn(0f, 1f)
+        }
+        val label = if (graceActive) {
+            "بازه شبانه — آزادی ۴۸ ساعته فعال است"
+        } else {
+            "در بازه شبانه ۲۳:۰۰ تا ۰۵:۰۰"
+        }
+        return label to 1f
+    }
+
+    private fun computeMoonPhaseFraction(nowSeconds: Long): Float {
+        val raw = ((nowSeconds - REF_NEW_MOON_SECONDS) / SYNODIC_MONTH_SECONDS) % 1.0
+        return (if (raw < 0.0) raw + 1.0 else raw).toFloat()
+    }
+
+    private fun moonPhasePersianLabel(phase: Float): String = when {
+        phase < 0.03f || phase >= 0.97f -> "ماه نو"
+        phase < 0.22f -> "هلال افزاینده"
+        phase < 0.28f -> "تربیع اول"
+        phase < 0.47f -> "محدب افزاینده"
+        phase < 0.53f -> "ماه کامل"
+        phase < 0.72f -> "محدب کاهنده"
+        phase < 0.78f -> "تربیع آخر"
+        else -> "هلال کاهنده"
     }
 
     private fun protection(s: GuardSnapshot) {
@@ -919,8 +1349,8 @@ class MainActivity : Activity() {
                 if (darkSelected) setBackgroundColor(Color.TRANSPARENT)
                 setOnClickListener { applyThemeMode(GuardStore.THEME_LIGHT) }
             }
-            pressable(darkBtn)
-            pressable(lightBtn)
+            pressable(darkBtn, SCALE_PILL)
+            pressable(lightBtn, SCALE_PILL)
             switchContainer.addView(darkBtn, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(4) })
             switchContainer.addView(lightBtn, LinearLayout.LayoutParams(0, -2, 1f))
             addView(switchContainer, LinearLayout.LayoutParams(-1, -2))
@@ -955,35 +1385,57 @@ class MainActivity : Activity() {
         }
     }
 
-    // Persists selected theme, updates backdrop, and rebuilds day shell immediately
+    // Persists selected theme, updates backdrop, and rebuilds day shell with smooth cross-fade
     private fun applyThemeMode(mode: String) {
         if (controller.store.themeMode == mode) return
+        stopAllMotion()
         controller.store.themeMode = mode
         Palette.current = if (mode == GuardStore.THEME_LIGHT) {
             Palette.LightPalette
         } else {
             Palette.DarkPalette
         }
-        window.setBackgroundDrawable(appBackdrop(Palette.current))
+        applyWindowBackdrop(Palette.current)
         dayShell = null
         showingNightScreen = null
         render()
+        animateThemeTransition()
     }
 
     private fun permissions() {
-        val dpm = getSystemService(DevicePolicyManager::class.java)
-        val receiver = ComponentName(this, GuardAdminReceiver::class.java)
-        val admin = dpm?.isAdminActive(receiver) == true
-        val owner = dpm?.isDeviceOwnerApp(packageName) == true
-        val exact = Build.VERSION.SDK_INT < 31 ||
-            getSystemService(AlarmManager::class.java)?.canScheduleExactAlarms() == true
-        val battery = getSystemService(PowerManager::class.java)
-            ?.isIgnoringBatteryOptimizations(packageName) == true
-        val smsPermission = checkSelfPermission(Manifest.permission.SEND_SMS) ==
-            PackageManager.PERMISSION_GRANTED
-        val notifPermission = isNotificationPermissionGranted()
+        val status = readPermissionStatus()
+        val admin = status.admin
+        val owner = status.owner
+        val exact = status.exact
+        val battery = status.battery
+        val smsPermission = status.sms
+        val notifPermission = status.notifications
 
         section("دسترسی‌های برنامه", "روی هر مورد بزن تا صفحه مربوط در گوشی باز شود")
+        card(fill = p.pale, stroke = p.blueRim) {
+            val summary = row()
+            val ring = ReadinessRingView(
+                context = this@MainActivity,
+                ratio = status.ratio,
+                label = "${status.readyCount}/${status.totalCount}",
+                trackColor = p.glassInner,
+                fillColor = if (status.readyCount == status.totalCount) p.green else p.blueText,
+                textColor = p.ink,
+                labelTypeface = boldTypeface
+            )
+            summary.addView(ring, LinearLayout.LayoutParams(dp(64), dp(64)).apply { marginEnd = dp(16) })
+            val info = vertical()
+            info.addView(text("آمادگی دسترسی‌ها", 16f, p.ink, true))
+            space(info, 4)
+            val readyDesc = when {
+                status.readyCount == status.totalCount -> "همه دسترسی‌های کلیدی فعال و آماده هستند."
+                owner -> "${status.readyCount} از ${status.totalCount} مورد آماده است؛ Device Owner فعال است."
+                else -> "${status.readyCount} از ${status.totalCount} مورد آماده است؛ موارد باقی‌مانده را تکمیل کن."
+            }
+            info.addView(text(readyDesc, 13f, p.muted))
+            summary.addView(info, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(summary, LinearLayout.LayoutParams(-1, -2))
+        }
         card {
             item(
                 this,
@@ -1082,6 +1534,17 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun pathTitleForDays(days: Long): String = when {
+        days == 0L -> "آغاز مسیر"
+        days <= 2L -> "قدم‌های نخست"
+        days <= 6L -> "ساختن ریتم"
+        days <= 13L -> "همراه هفته"
+        days <= 29L -> "ریشه‌دار"
+        days <= 59L -> "نگهبان آرامش"
+        days <= 89L -> "استوار"
+        else -> "هم‌مسیر پایدار"
+    }
+
     private fun progress() {
         section("پیشرفت من", "هر روز، یک قدم رو به جلو")
         val unlocked = GuardRuntime.isUserUnlocked(this)
@@ -1089,9 +1552,75 @@ class MainActivity : Activity() {
         val start = pPrefs?.getLong("start", System.currentTimeMillis()) ?: System.currentTimeMillis()
         if (pPrefs != null && !pPrefs.contains("start")) pPrefs.edit().putLong("start", start).apply()
         val days = Duration.ofMillis(System.currentTimeMillis() - start).toDays().coerceAtLeast(0)
+        val pathTitle = pathTitleForDays(days)
+        val weekNumber = (days / 7L) + 1L
+        val filledInCycle = if (days == 0L) 0 else ((days - 1L) % 7L + 1L).toInt()
+        val fullWeek = filledInCycle == 7
+
         card(fill = p.pale, stroke = p.blueRim) {
             addView(text("$days", 44f, p.blueText, true).apply { gravity = Gravity.CENTER })
             addView(text("روز از شروع مسیر", 18f, p.ink, true).apply { gravity = Gravity.CENTER })
+            space(this, 10)
+            val badge = text("✦  $pathTitle", 12f, p.blueText, true).apply {
+                gravity = Gravity.CENTER
+                setPadding(dp(14), dp(6), dp(14), dp(6))
+                background = glass(
+                    radiusDp = R_PILL,
+                    fill = p.blueGlow,
+                    stroke = p.blueRim,
+                    sheen = false
+                )
+                elevation = 0f
+            }
+            addView(badge, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL })
+            space(this, 16)
+
+            // 7-day rhythm dots derived purely from existing day count (no new persistence)
+            val dotsRow = row().apply { gravity = Gravity.CENTER }
+            for (dayIdx in 1..7) {
+                val completed = dayIdx <= filledInCycle
+                val current = !fullWeek && dayIdx == filledInCycle + 1
+                val dotFill = when {
+                    completed && fullWeek -> p.green
+                    completed -> p.blue
+                    current -> p.blueGlow
+                    else -> p.glassInner
+                }
+                val dotStroke = when {
+                    completed && fullWeek -> p.hairline
+                    completed || current -> p.blueRim
+                    else -> p.hairline
+                }
+                val dotTextColor = when {
+                    completed -> Color.WHITE
+                    current -> p.blueText
+                    else -> p.muted
+                }
+                val dot = text("$dayIdx", 12f, dotTextColor, completed || current).apply {
+                    gravity = Gravity.CENTER
+                    background = glass(
+                        radiusDp = R_PILL,
+                        fill = dotFill,
+                        stroke = dotStroke,
+                        sheen = completed
+                    )
+                    elevation = 0f
+                }
+                dotsRow.addView(
+                    dot,
+                    LinearLayout.LayoutParams(dp(30), dp(30)).apply {
+                        if (dayIdx < 7) marginEnd = dp(6)
+                    }
+                )
+            }
+            addView(dotsRow, LinearLayout.LayoutParams(-1, -2))
+            space(this, 10)
+            val rhythmLabel = if (days == 0L) {
+                "هفته ۱ — روز نخست در جریان است"
+            } else {
+                "هفته $weekNumber — $filledInCycle از ۷ روز این چرخه"
+            }
+            addView(text(rhythmLabel, 12f, p.muted).apply { gravity = Gravity.CENTER })
             space(this, 12)
             addView(text("این عدد برای کمک به پیگیری عادته، نه قضاوت‌کردن درباره خودت.", 13f, p.muted))
         }
@@ -1117,6 +1646,7 @@ class MainActivity : Activity() {
     }
 
     private fun renderNight(snapshot: GuardSnapshot) {
+        stopAllMotion()
         // Always pure OLED black regardless of selected day theme; no blobs, no animations, no blur
         configureSystemBars(lightIcons = false, statusColor = Color.BLACK, navColor = Color.BLACK)
         val realNight = controller.isRealNightActive(snapshot)
@@ -1294,7 +1824,7 @@ class MainActivity : Activity() {
                     updateChipSelection(minutes)
                 }
             }
-            pressable(chip)
+            pressable(chip, SCALE_PILL)
             chipRow.addView(
                 chip,
                 LinearLayout.LayoutParams(0, -2, 1f).apply {
@@ -1325,6 +1855,7 @@ class MainActivity : Activity() {
                     runPolicyTask(
                         work = { controller.startTestLock(minutes) },
                         onDone = { latest ->
+                            performSubtleHaptic()
                             render(latest)
                             applyLockTaskState(latest)
                             scheduleForegroundRefresh(latest)
@@ -1395,6 +1926,7 @@ class MainActivity : Activity() {
                             }
                         },
                         onDone = { (errorMsg, latest) ->
+                            if (errorMsg == null) performSubtleHaptic()
                             val resolved = latest ?: controller.snapshot(persistClock = false)
                             render(resolved)
                             applyLockTaskState(resolved)
@@ -1462,7 +1994,7 @@ class MainActivity : Activity() {
             elevation = 0f
             setOnClickListener { callback() }
         }
-        pressable(b)
+        pressable(b, SCALE_ROW)
         parent.addView(b, LinearLayout.LayoutParams(-1, -2))
     }
 
@@ -1533,15 +2065,18 @@ class MainActivity : Activity() {
                                     val store = SecretStore(applicationContext)
                                     when {
                                         store.isLockedOut() ->
-                                            "تلاش‌های ناموفق زیاد بوده است؛ یک ساعت دیگر امتحان کن."
-                                        store.verify(pw) -> clearDeviceOwnerDirectly(dpm)
-                                        else -> "رمز اشتباه است."
+                                            false to "تلاش‌های ناموفق زیاد بوده است؛ یک ساعت دیگر امتحان کن."
+                                        store.verify(pw) ->
+                                            true to clearDeviceOwnerDirectly(dpm)
+                                        else ->
+                                            false to "رمز اشتباه است."
                                     }
                                 } finally {
                                     pw.fill('\u0000')
                                 }
                             },
-                            onDone = { msg ->
+                            onDone = { (verified, msg) ->
+                                if (verified) performSubtleHaptic()
                                 val latest = controller.snapshot(persistClock = false)
                                 render(latest)
                                 applyLockTaskState(latest)
@@ -1699,6 +2234,7 @@ class MainActivity : Activity() {
                             }
                         },
                         onDone = { errorMsg ->
+                            if (errorMsg == null) performSubtleHaptic()
                             render()
                             if (errorMsg != null) alert(errorMsg)
                         }
@@ -1722,6 +2258,7 @@ class MainActivity : Activity() {
                 .setPositiveButton("تأیید") { _, _ ->
                     val pwd = code.text.toString().toCharArray()
                     code.text.clear()
+                    val hadGraceBefore = controller.snapshot(persistClock = false).has(NativePolicy.GRACE_ACTIVE)
                     runPolicyTask(
                         work = {
                             try {
@@ -1732,6 +2269,9 @@ class MainActivity : Activity() {
                         },
                         onDone = { message ->
                             val latest = controller.snapshot(persistClock = false)
+                            if (!hadGraceBefore && latest.has(NativePolicy.GRACE_ACTIVE)) {
+                                performSubtleHaptic()
+                            }
                             render(latest)
                             applyLockTaskState(latest)
                             scheduleForegroundRefresh(latest)
@@ -1770,7 +2310,10 @@ class MainActivity : Activity() {
                                 data.fill('\u0000')
                             }
                         },
-                        onDone = { msg -> alert(msg) }
+                        onDone = { msg ->
+                            performSubtleHaptic()
+                            alert(msg)
+                        }
                     )
                 }
         )
@@ -1870,6 +2413,7 @@ class MainActivity : Activity() {
                             controller.reconcile("manual-arm", forceApply = true)
                         },
                         onDone = { latest ->
+                            performSubtleHaptic()
                             render(latest)
                             applyLockTaskState(latest)
                             scheduleForegroundRefresh(latest)
@@ -2017,6 +2561,7 @@ class MainActivity : Activity() {
     }
 
     // Applies Liquid Glass inset background, conditional API 31+ window blur with opaque fallback, and button styling
+    // Dialogs intentionally preserve system default entrance/exit animations
     private fun styleDialog(dialog: AlertDialog) {
         val dpPal = dialogPalette()
         val isNight = showingNightScreen == true
@@ -2059,19 +2604,19 @@ class MainActivity : Activity() {
             setTextColor(dpPal.blueText)
             typeface = boldTypeface
             isAllCaps = false
-            if (!isNight) pressable(this)
+            if (!isNight) pressable(this, SCALE_PILL)
         }
         dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.apply {
             setTextColor(dpPal.muted)
             typeface = regularTypeface
             isAllCaps = false
-            if (!isNight) pressable(this)
+            if (!isNight) pressable(this, SCALE_PILL)
         }
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.apply {
             setTextColor(dpPal.blueText)
             typeface = boldTypeface
             isAllCaps = false
-            if (!isNight) pressable(this)
+            if (!isNight) pressable(this, SCALE_PILL)
         }
     }
 
@@ -2086,10 +2631,27 @@ class MainActivity : Activity() {
         private const val SECRET_EXIT_REQUIRED_TAPS = 7
         private const val SECRET_EXIT_TAP_WINDOW_MS = 3000L
 
+        private const val STATE_PAGE = "ui_page"
+        private const val STATE_SUB_STATE = "ui_sub_state"
+        private const val STATE_ONBOARDING_STEP = "ui_onboarding_step"
+        private const val STATE_PAGE_GUARD_KEY = "ui_page_guard_key"
+
         private const val NIGHT_MODE_NONE = 0
         private const val NIGHT_MODE_REAL = 1
         private const val NIGHT_MODE_TEST_OWNER = 2
         private const val NIGHT_MODE_TEST_SIMULATED = 3
+
+        private const val SCALE_PILL = 0.94f
+        private const val SCALE_ROW = 0.97f
+        @Suppress("unused")
+        private const val SCALE_CARD = 0.985f
+
+        private const val HERO_BREATH_HALF_CYCLE_MS = 2200L
+        private const val HERO_BREATH_REPEAT_COUNT = 5 // 6 half-cycles = max 3 full cycles
+
+        // Reference New Moon: 2024-01-11 11:57 UTC; synodic month = 29.53058867 days
+        private const val REF_NEW_MOON_SECONDS = 1_704_974_220L
+        private const val SYNODIC_MONTH_SECONDS = 2_551_442.861088
 
         private const val R_CARD = 28
         private const val R_INNER = 18
@@ -2111,7 +2673,144 @@ class MainActivity : Activity() {
     }
 }
 
-/** Theme color tokens for Dark Liquid Glass (default) and classic Light palettes. */
+/** Analytic underdamped spring interpolator with zero external dependencies. */
+private class SpringInterpolator(
+    private val damping: Float = 0.62f,
+    private val omega: Float = 14f
+) : TimeInterpolator {
+    private val wd = omega * sqrt((1f - damping * damping).coerceAtLeast(0.001f))
+    private val ratio = damping / sqrt((1f - damping * damping).coerceAtLeast(0.001f))
+
+    override fun getInterpolation(t: Float): Float {
+        if (t <= 0f) return 0f
+        if (t >= 1f) return 1f
+        val decay = exp((-damping * omega * t).toDouble()).toFloat()
+        val angle = (wd * t).toDouble()
+        return 1f - decay * (cos(angle).toFloat() + ratio * sin(angle).toFloat())
+    }
+}
+
+/** One-shot astronomical moon phase disc drawn on Canvas without any ongoing animation. */
+private class MoonPhaseView(
+    context: Context,
+    private val phase: Float,
+    private val litColor: Int,
+    private val unlitColor: Int,
+    private val rimColor: Int
+) : View(context) {
+    private val discPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = resources.displayMetrics.density * 1f
+        color = rimColor
+    }
+    private val clipPath = Path()
+    private val ovalRect = RectF()
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val defaultPx = (40f * resources.displayMetrics.density).roundToInt()
+        setMeasuredDimension(
+            resolveSize(defaultPx, widthMeasureSpec),
+            resolveSize(defaultPx, heightMeasureSpec)
+        )
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val radius = (minOf(w, h) * 0.5f) - rimPaint.strokeWidth
+        if (radius <= 0f) return
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+
+        clipPath.reset()
+        clipPath.addCircle(cx, cy, radius, Path.Direction.CW)
+
+        val save = canvas.save()
+        canvas.clipPath(clipPath)
+
+        // Base unlit disc
+        discPaint.color = unlitColor
+        canvas.drawCircle(cx, cy, radius, discPaint)
+
+        val waxing = phase < 0.5f
+        val rx = abs(cos(2.0 * PI * phase.toDouble())).toFloat() * radius
+        ovalRect.set(cx - radius, cy - radius, cx + radius, cy + radius)
+
+        // Illuminated hemisphere
+        discPaint.color = litColor
+        canvas.drawArc(ovalRect, if (waxing) -90f else 90f, 180f, true, discPaint)
+
+        // Terminator ellipse: lit for gibbous phases, unlit for crescent phases
+        val gibbous = phase in 0.25f..0.75f
+        discPaint.color = if (gibbous) litColor else unlitColor
+        ovalRect.set(cx - rx, cy - radius, cx + rx, cy + radius)
+        canvas.drawOval(ovalRect, discPaint)
+
+        canvas.restoreToCount(save)
+        canvas.drawCircle(cx, cy, radius, rimPaint)
+    }
+}
+
+/** One-shot circular readiness gauge for permissions overview. */
+private class ReadinessRingView(
+    context: Context,
+    private val ratio: Float,
+    private val label: String,
+    trackColor: Int,
+    fillColor: Int,
+    textColor: Int,
+    labelTypeface: Typeface
+) : View(context) {
+    private val strokePx = resources.displayMetrics.density * 5f
+    private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = strokePx
+        color = trackColor
+    }
+    private val progressPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = strokePx
+        strokeCap = Paint.Cap.ROUND
+        color = fillColor
+    }
+    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = textColor
+        textAlign = Paint.Align.CENTER
+        textSize = resources.displayMetrics.scaledDensity * 12f
+        typeface = labelTypeface
+    }
+    private val arcRect = RectF()
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val defaultPx = (56f * resources.displayMetrics.density).roundToInt()
+        setMeasuredDimension(
+            resolveSize(defaultPx, widthMeasureSpec),
+            resolveSize(defaultPx, heightMeasureSpec)
+        )
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val pad = strokePx * 0.65f
+        val size = minOf(w, h) - (pad * 2f)
+        if (size <= 0f) return
+        val left = (w - size) * 0.5f
+        val top = (h - size) * 0.5f
+        arcRect.set(left, top, left + size, top + size)
+
+        canvas.drawArc(arcRect, 0f, 360f, false, trackPaint)
+        val sweep = (ratio.coerceIn(0f, 1f) * 360f)
+        if (sweep > 0f) {
+            canvas.drawArc(arcRect, -90f, sweep, false, progressPaint)
+        }
+        val baseline = (h * 0.5f) - ((textPaint.descent() + textPaint.ascent()) * 0.5f)
+        canvas.drawText(label, w * 0.5f, baseline, textPaint)
+    }
+}
+
+/** Theme color tokens for Darker Liquid Glass (default) and classic Light palettes. */
 internal data class Palette(
     val isDark: Boolean,
     val bg: Int,
@@ -2146,43 +2845,44 @@ internal data class Palette(
     val heroB: Int,
     val heroStateFill: Int,
     val heroSub: Int,
-    val dialogThemeRes: Int
+    val dialogThemeRes: Int,
+    val danger: Int = Color.rgb(235, 98, 114)
 ) {
     companion object {
         val DarkPalette = Palette(
             isDark = true,
-            bg = Color.rgb(8, 12, 22),
-            bgTop = Color.rgb(12, 18, 34),
-            bgBottom = Color.rgb(6, 9, 18),
-            blobBlue = Color.argb(0x30, 61, 101, 237),
-            blobIndigo = Color.argb(0x28, 88, 72, 214),
-            ink = Color.rgb(236, 241, 250),
-            muted = Color.rgb(143, 157, 177),
+            bg = Color.rgb(3, 5, 11),
+            bgTop = Color.rgb(6, 10, 20),
+            bgBottom = Color.rgb(1, 2, 5),
+            blobBlue = Color.argb(0x26, 52, 92, 235),
+            blobIndigo = Color.argb(0x1E, 76, 60, 204),
+            ink = Color.rgb(232, 238, 248),
+            muted = Color.rgb(142, 156, 178),
             blue = Color.rgb(61, 101, 237),
-            blueText = Color.rgb(124, 155, 255),
-            blueGlow = Color.argb(0x38, 61, 101, 237),
-            blueRim = Color.argb(0x5C, 124, 155, 255),
-            pale = Color.argb(0x2E, 61, 101, 237),
-            line = Color.argb(0x1A, 255, 255, 255),
+            blueText = Color.rgb(138, 168, 255),
+            blueGlow = Color.argb(0x2E, 61, 101, 237),
+            blueRim = Color.argb(0x47, 134, 164, 255),
+            pale = Color.argb(0x20, 61, 101, 237),
+            line = Color.argb(0x12, 210, 224, 255),
             green = Color.rgb(52, 201, 152),
             greenBg = Color.argb(0x2B, 52, 201, 152),
             amber = Color.rgb(245, 181, 92),
             amberBg = Color.argb(0x2E, 245, 181, 92),
-            warnFill = Color.argb(0x26, 245, 130, 80),
+            warnFill = Color.argb(0x1E, 245, 130, 80),
             warnTitle = Color.rgb(255, 171, 122),
-            lockWarnFill = Color.argb(0x24, 245, 181, 92),
-            glassFill = Color.argb(0x1F, 255, 255, 255),
-            glassInner = Color.argb(0x14, 255, 255, 255),
-            glassBar = Color.argb(0xE0, 24, 31, 49),
-            hairline = Color.argb(0x2E, 255, 255, 255),
-            sheen = Color.argb(0x1F, 255, 255, 255),
-            dialogSolid = Color.rgb(20, 27, 44),
-            dialogBlur = Color.argb(0xD4, 20, 27, 44),
-            disabled = Color.argb(0x14, 255, 255, 255),
-            heroA = Color.argb(0x26, 255, 255, 255),
-            heroB = Color.argb(0x16, 130, 158, 255),
-            heroStateFill = Color.argb(0x24, 61, 101, 237),
-            heroSub = Color.rgb(184, 198, 224),
+            lockWarnFill = Color.argb(0x1C, 245, 181, 92),
+            glassFill = Color.argb(0x14, 195, 214, 255),
+            glassInner = Color.argb(0x0E, 200, 218, 255),
+            glassBar = Color.argb(0xE8, 11, 15, 26),
+            hairline = Color.argb(0x20, 205, 220, 255),
+            sheen = Color.argb(0x13, 215, 228, 255),
+            dialogSolid = Color.rgb(12, 16, 28),
+            dialogBlur = Color.argb(0xD8, 12, 16, 28),
+            disabled = Color.argb(0x0E, 200, 218, 255),
+            heroA = Color.argb(0x1A, 185, 208, 255),
+            heroB = Color.argb(0x10, 90, 125, 240),
+            heroStateFill = Color.argb(0x22, 61, 101, 237),
+            heroSub = Color.rgb(168, 184, 210),
             dialogThemeRes = android.R.style.Theme_Material_Dialog_Alert
         )
 
@@ -2229,19 +2929,36 @@ internal data class Palette(
 }
 
 /**
- * Responsive window backdrop rendering vertical gradient plus two radial color glows
- * sized dynamically in onBoundsChange so rotation and aspect changes stay proportional.
+ * Responsive window backdrop rendering dithered vertical gradient plus two ambient radial glows.
+ * After 19:00 Tehran time, blob 2 shifts gently toward warm dusk amber while brand blue softens
+ * without ever disappearing.
  */
-private class AppBackdropDrawable(private val palette: Palette) : Drawable() {
-    private val basePaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val topLeftPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val bottomRightPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+private class AppBackdropDrawable(
+    val palette: Palette,
+    private var tehranHour: Int
+) : Drawable() {
+    private val basePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
+    private val topLeftPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
+    private val bottomRightPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
+
+    fun updateHour(hour: Int) {
+        if (tehranHour == hour) return
+        tehranHour = hour
+        rebuildShaders(bounds)
+        invalidateSelf()
+    }
 
     override fun onBoundsChange(bounds: Rect) {
         super.onBoundsChange(bounds)
+        rebuildShaders(bounds)
+    }
+
+    private fun rebuildShaders(bounds: Rect) {
         val w = bounds.width().toFloat().coerceAtLeast(1f)
         val h = bounds.height().toFloat().coerceAtLeast(1f)
         val maxDim = maxOf(w, h)
+
+        val (blueColor, secondColor) = ambientBlobColors()
 
         basePaint.shader = LinearGradient(
             0f, 0f, 0f, h,
@@ -2253,17 +2970,54 @@ private class AppBackdropDrawable(private val palette: Palette) : Drawable() {
             w * 0.16f,
             h * 0.12f,
             maxDim * 0.58f,
-            palette.blobBlue,
-            palette.blobBlue and 0x00FFFFFF,
+            blueColor,
+            blueColor and 0x00FFFFFF,
             Shader.TileMode.CLAMP
         )
         bottomRightPaint.shader = RadialGradient(
             w * 0.86f,
             h * 0.82f,
             maxDim * 0.62f,
-            palette.blobIndigo,
-            palette.blobIndigo and 0x00FFFFFF,
+            secondColor,
+            secondColor and 0x00FFFFFF,
             Shader.TileMode.CLAMP
+        )
+    }
+
+    private fun ambientBlobColors(): Pair<Int, Int> {
+        val warmFactor = when {
+            tehranHour >= 21 || tehranHour < 5 -> 0.78f
+            tehranHour >= 19 -> 0.65f
+            tehranHour >= 17 -> 0.22f
+            else -> 0f
+        }
+        if (warmFactor <= 0f) {
+            return palette.blobBlue to palette.blobIndigo
+        }
+        // Soften brand blue after dusk without ever removing it
+        val blueAlphaScale = 1f - (0.32f * warmFactor)
+        val softenedBlue = Color.argb(
+            (Color.alpha(palette.blobBlue) * blueAlphaScale).roundToInt().coerceAtLeast(1),
+            Color.red(palette.blobBlue),
+            Color.green(palette.blobBlue),
+            Color.blue(palette.blobBlue)
+        )
+        val warmAmberTarget = if (palette.isDark) {
+            Color.argb(Color.alpha(palette.blobIndigo), 236, 152, 74)
+        } else {
+            Color.argb(Color.alpha(palette.blobIndigo), 228, 144, 66)
+        }
+        val blendedSecond = blendArgb(palette.blobIndigo, warmAmberTarget, warmFactor)
+        return softenedBlue to blendedSecond
+    }
+
+    private fun blendArgb(from: Int, to: Int, fraction: Float): Int {
+        val inv = 1f - fraction
+        return Color.argb(
+            (Color.alpha(from) * inv + Color.alpha(to) * fraction).roundToInt(),
+            (Color.red(from) * inv + Color.red(to) * fraction).roundToInt(),
+            (Color.green(from) * inv + Color.green(to) * fraction).roundToInt(),
+            (Color.blue(from) * inv + Color.blue(to) * fraction).roundToInt()
         )
     }
 

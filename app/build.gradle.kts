@@ -13,8 +13,8 @@ android {
         applicationId = "ir.night.guard"
         minSdk = 29
         targetSdk = 36
-        versionCode = 5
-        versionName = "0.2.3-beta"
+        versionCode = 6
+        versionName = "0.2.4-beta"
     }
 
     androidResources {
