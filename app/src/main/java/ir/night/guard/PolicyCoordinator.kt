@@ -37,12 +37,13 @@ class PolicyCoordinator(context: Context) {
     private val appContext = context.applicationContext
     val store = GuardStore(appContext)
     fun snapshot(persistClock: Boolean = false): GuardSnapshot {
-        val tehran = PrayerClock.nowInTehran()
-        val now = System.currentTimeMillis() / 1000L
+        val nowMillis = System.currentTimeMillis()
+        val tehran = java.time.Instant.ofEpochMilli(nowMillis).atZone(PrayerClock.zone)
+        val now = nowMillis / 1000L
         val noon = PrayerClock.noonEpochSeconds(store, tehran.toLocalDate(), persistEstimate = persistClock)
         val suspect = store.clockSuspect(persistCheckpoint = persistClock)
         val minute = tehran.hour * 60 + tehran.minute
-        val testEnd = store.testLockEndSeconds
+        val testEnd = store.sessionEndSeconds(nowMillis, persist = persistClock)
         val flags = NativePolicy.evaluate(now, noon, minute, store.graceEndSeconds, suspect, testEnd)
         return GuardSnapshot(flags, noon, now, suspect, NativePolicy.available, testEnd)
     }
@@ -55,6 +56,14 @@ class PolicyCoordinator(context: Context) {
 
     fun canEdit(s: GuardSnapshot = snapshot(persistClock = false)): Boolean =
         !store.armed || s.has(NativePolicy.SETTINGS_ALLOWED)
+
+    fun setStrictMode(enabled: Boolean) {
+        val s = snapshot(persistClock = true)
+        check(canEdit(s) && (enabled || !store.strictMode || s.has(NativePolicy.SETTINGS_ALLOWED))) {
+            "خاموش‌کردن حالت سخت‌گیرانه فقط از ۳۰ دقیقه قبل تا ۳۰ دقیقه بعد از اذان ظهر یزد مجاز است."
+        }
+        store.strictMode = enabled
+    }
 
     fun requireEditable() {
         check(canEdit(snapshot(persistClock = true))) { "زمان مجاز تغییر تنظیمات پایان یافته است." }
@@ -81,7 +90,17 @@ class PolicyCoordinator(context: Context) {
 
     // Clears test lock expiry and reconciles without blindly lifting real night policies
     @Synchronized
-    fun stopTestLock(): GuardSnapshot {
+    fun stopTestLock(password: CharArray? = null): GuardSnapshot {
+        val current = snapshot()
+        check(current.has(NativePolicy.TEST_LOCK) && !isRealNightActive(current)) {
+            "جلسهٔ قابل توقفی فعال نیست."
+        }
+        if (store.strictMode || store.armed) {
+            val secret = SecretStore(appContext)
+            check(secret.isConfigured()) { "جلسه در پایان زمان انتخاب‌شده آزاد می‌شود." }
+            check(!secret.isLockedOut()) { "تلاش‌های ناموفق زیاد بوده است. یک ساعت دیگر امتحان کن." }
+            check(password != null && secret.verify(password)) { "رمز فرد مورد اعتماد درست نیست." }
+        }
         store.clearTestLock()
         return reconcile("test-stop", forceApply = true)
     }
@@ -248,29 +267,12 @@ object PolicyScheduler {
         store: GuardStore,
         forceReschedule: Boolean = false
     ) {
-        val nowMs = System.currentTimeMillis()
-        val hasActiveTest = s.has(NativePolicy.TEST_LOCK)
-        if (!store.armed && !hasActiveTest) {
+        val next = nextBoundaryMillis(s, store)
+        if (next == null) {
             cancel(context)
             return
         }
         val alarm = context.getSystemService(AlarmManager::class.java) ?: return
-        val nowZdt = ZonedDateTime.now(PrayerClock.zone)
-
-        val candidates = ArrayList<Long>(3)
-        if (hasActiveTest) {
-            candidates.add(NativePolicy.expiryAlarmMillis(s.testLockEndSeconds, nowMs))
-        }
-        if (store.armed) {
-            if (s.has(NativePolicy.GRACE_ACTIVE)) {
-                candidates.add(NativePolicy.expiryAlarmMillis(store.graceEndSeconds, nowMs))
-            } else {
-                candidates.add(nextClockMillis(nowZdt, 23, 0))
-                candidates.add(nextClockMillis(nowZdt, 5, 0))
-            }
-        }
-        val next = candidates.filter { it > nowMs }.minOrNull() ?: return
-
         if (!forceReschedule && lastScheduledTriggerMs == next) return
         val pending = alarmIntent(context)
         try {
@@ -288,6 +290,24 @@ object PolicyScheduler {
         }
     }
 
+    fun nextBoundaryMillis(s: GuardSnapshot, store: GuardStore): Long? {
+        val nowMs = System.currentTimeMillis()
+        val now = java.time.Instant.ofEpochSecond(s.nowSeconds).atZone(PrayerClock.zone)
+        val candidates = ArrayList<Long>(3)
+        if (s.has(NativePolicy.TEST_LOCK)) {
+            candidates.add(NativePolicy.expiryAlarmMillis(s.testLockEndSeconds, nowMs))
+        }
+        if (store.armed) {
+            if (s.has(NativePolicy.GRACE_ACTIVE)) {
+                candidates.add(NativePolicy.expiryAlarmMillis(store.graceEndSeconds, nowMs))
+            } else {
+                candidates.add(nextClockMillis(now, 23, 0))
+                candidates.add(nextClockMillis(now, 5, 0))
+            }
+        }
+        return candidates.minOrNull()
+    }
+
     /** Lightweight foreground refresh timer covering noon window, test countdown, and policy transitions. */
     fun nextUiRefreshDelayMillis(s: GuardSnapshot, store: GuardStore): Long {
         val nowMs = System.currentTimeMillis()
@@ -303,7 +323,7 @@ object PolicyScheduler {
             todayNoonMs + halfWindowMs,
             tomorrowNoonMs - halfWindowMs,
             store.graceEndSeconds * 1000L,
-            store.testLockEndSeconds * 1000L
+            s.testLockEndSeconds * 1000L
         ).filter { it > nowMs }
 
         val target = candidates.minOrNull() ?: (nowMs + 30L * 60_000L)

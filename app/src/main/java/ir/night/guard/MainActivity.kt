@@ -211,13 +211,13 @@ class MainActivity : Activity() {
         val kioskChanged = (showingNightScreen == true) != controller.isKioskActive(snap)
         if (testExpired || kioskChanged) {
             GuardRuntime.policyExecutor.execute {
-                val reconciled = runCatching { controller.reconcile("ui-refresh") }
+                runCatching { controller.reconcile("ui-refresh") }
                     .getOrNull() ?: return@execute
                 GuardRuntime.mainHandler.post {
-                    if (!isUiActive()) return@post
-                    render(reconciled)
-
-                    scheduleForegroundRefresh(reconciled)
+                    if (!isUiActive() || !foregroundResumed) return@post
+                    val current = controller.snapshot()
+                    render(current)
+                    scheduleForegroundRefresh(current)
                 }
             }
         } else {
@@ -275,6 +275,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        foregroundResumed = true
         if (!::controller.isInitialized) return
         val fastSnapshot = controller.snapshot(persistClock = false)
         render(fastSnapshot)
@@ -282,13 +283,13 @@ class MainActivity : Activity() {
         scheduleForegroundRefresh(fastSnapshot)
 
         GuardRuntime.policyExecutor.execute {
-            val reconciled = runCatching { controller.reconcile("activity-resume") }
+            runCatching { controller.reconcile("activity-resume") }
                 .getOrNull() ?: return@execute
             GuardRuntime.mainHandler.post {
-                if (!isUiActive()) return@post
-                render(reconciled)
-
-                scheduleForegroundRefresh(reconciled)
+                if (!isUiActive() || !foregroundResumed) return@post
+                val current = controller.snapshot()
+                render(current)
+                scheduleForegroundRefresh(current)
             }
         }
 
@@ -298,7 +299,7 @@ class MainActivity : Activity() {
                     .getOrDefault(false)
                 if (updated) {
                     GuardRuntime.mainHandler.post {
-                        if (isUiActive()) {
+                        if (isUiActive() && foregroundResumed) {
                             render()
                             scheduleForegroundRefresh()
                         }
@@ -309,6 +310,7 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        foregroundResumed = false
         stopAllMotion()
         super.onPause()
         GuardRuntime.mainHandler.removeCallbacks(refreshTick)
@@ -373,8 +375,11 @@ class MainActivity : Activity() {
 
     private fun isUiActive(): Boolean = !isFinishing && !isDestroyed
 
+    private var foregroundResumed = false
+
     private fun scheduleForegroundRefresh(snapshot: GuardSnapshot = controller.snapshot(persistClock = false)) {
         GuardRuntime.mainHandler.removeCallbacks(refreshTick)
+        if (!foregroundResumed) return
         var delayMs = PolicyScheduler.nextUiRefreshDelayMillis(snapshot, controller.store)
         // Minute-by-minute foreground refresh on Home tab in day mode for countdown bar & dusk tint
         if (!controller.isKioskActive(snapshot) && page == 0) {
@@ -1274,16 +1279,16 @@ class MainActivity : Activity() {
             val store = controller.store
             item(
                 this, "☾", "خاموش‌کردن صفحه در حالت سخت‌گیرانه",
-                if (store.strictMode) "حالت سخت‌گیرانه فعال است" else "صفحهٔ تمرکز تمام‌صفحه فعال است",
+                if (store.strictMode) noonWindowToday(s) else "صفحهٔ تمرکز تمام‌صفحه فعال است",
                 if (store.strictMode) "خاموش کن" else "روشن کن"
             ) {
-                if (store.strictMode) updateFocusSetting { store.strictMode = false }
+                if (store.strictMode) updateFocusSetting { controller.setStrictMode(false) }
                 else showDialog(dialogBuilder()
                     .setTitle("حالت سخت‌گیرانه")
-                    .setMessage("در زمان قفل شب یا جلسه، هایپر فوکوس بعد از باز شدن قفل اندروید نمایشگر را دوباره قفل می‌کند. مسیر تماس اضطراری در صفحه قفل سیستم در دسترس می‌ماند.")
+                    .setMessage("در زمان قفل شب یا جلسه، هایپر فوکوس بعد از باز شدن قفل اندروید نمایشگر را دوباره قفل می‌کند. تماس اضطراری در صفحهٔ قفل در دسترس می‌ماند. خاموش‌کردن این گزینه فقط از ۳۰ دقیقه قبل تا ۳۰ دقیقه بعد از اذان ظهر یزد ممکن است.")
                     .setNegativeButton("انصراف", null)
                     .setPositiveButton("فعال کن") { _, _ ->
-                        updateFocusSetting { store.strictMode = true }
+                        updateFocusSetting { controller.setStrictMode(true) }
                     })
             }
             divider(this)
@@ -1707,7 +1712,12 @@ class MainActivity : Activity() {
         val bannerText = if (!ready) "پیش‌نمایش. برای محدود کردن برنامه‌های دیگر، دسترسی تمرکز را فعال کن."
             else if (controller.store.strictMode) "در طول جلسه، نمایشگر پس از باز شدن قفل دوباره قفل می‌شود."
             else "تا پایان جلسه، صفحهٔ تمرکز روی برنامه‌های دیگر برمی‌گردد."
-        val banner = text(bannerText, 13f, if (ready) dpPal.green else dpPal.amber, true).apply {
+        val exitHint = if (controller.store.strictMode || controller.store.armed) {
+            if (GuardRuntime.isUserUnlocked(this) && SecretStore(this).isConfigured())
+                "پایان زودهنگام به رمز فرد مورد اعتماد نیاز دارد."
+            else "این جلسه تا پایان تایمر ادامه دارد."
+        } else ""
+        val banner = text(listOf(bannerText, exitHint).filter { it.isNotEmpty() }.joinToString("\n"), 13f, if (ready) dpPal.green else dpPal.amber, true).apply {
             background = glass(
                 radiusDp = R_INNER,
                 fill = if (ready) dpPal.greenBg else dpPal.amberBg,
@@ -1806,13 +1816,13 @@ class MainActivity : Activity() {
             return
         }
 
-        if (!controller.store.armed) {
+        if (!controller.store.armed && !controller.store.strictMode) {
             showDialog(
                 dialogBuilder()
-                    .setTitle("پایان زودهنگام تست")
-                    .setMessage("تایمر تست متوقف شود و قفل آزمایشی برداشته شود؟")
+                    .setTitle("پایان زودهنگام جلسه")
+                    .setMessage("جلسهٔ تمرکز همین حالا پایان یابد؟")
                     .setNegativeButton("انصراف", null)
-                    .setPositiveButton("بله، پایان تست") { _, _ ->
+                    .setPositiveButton("پایان جلسه") { _, _ ->
                         executeStopTestLock()
                     }
             )
@@ -1823,41 +1833,32 @@ class MainActivity : Activity() {
             alert("ابتدا قفل اولیه اندروید را باز کن.")
             return
         }
+        if (!SecretStore(applicationContext).isConfigured()) {
+            alert("رمز فرد مورد اعتماد تعریف نشده است. جلسه در پایان زمان انتخاب‌شده آزاد می‌شود.")
+            return
+        }
         val code = textInput("رمز فرد مورد اعتماد", password = true)
         showDialog(
             dialogBuilder()
-                .setTitle("پایان زودهنگام تست")
-                .setMessage("چون حالت سخت‌گیرانه فعال است، خروج زودهنگام فقط با رمز فرد مورد اعتماد (بدون مصرف سهمیه آزادی ۴۸ ساعته) یا انتظار تا پایان تایمر ممکن است.")
+                .setTitle("پایان زودهنگام جلسه")
+                .setMessage("برای پایان جلسه پیش از موعد، رمز فرد مورد اعتماد را وارد کن. سهمیهٔ آزادی ۴۸ ساعته حفظ می‌شود.")
                 .setView(dialogInputWrap(code))
                 .setNegativeButton("انصراف", null)
-                .setPositiveButton("تأیید و پایان تست") { _, _ ->
+                .setPositiveButton("تأیید و پایان جلسه") { _, _ ->
                     val pw = code.text.toString().toCharArray()
                     code.text.clear()
                     runPolicyTask(
                         work = {
                             try {
-                                val store = SecretStore(applicationContext)
-                                when {
-                                    !store.isConfigured() ->
-                                        "رمز فرد مورد اعتماد تنظیم نشده است." to null
-                                    store.isLockedOut() ->
-                                        "تلاش‌های ناموفق زیاد بوده است؛ یک ساعت دیگر امتحان کن." to null
-                                    store.verify(pw) ->
-                                        null to controller.stopTestLock()
-                                    else ->
-                                        "رمز اشتباه است." to null
-                                }
+                                controller.stopTestLock(pw)
                             } finally {
                                 pw.fill('\u0000')
                             }
                         },
-                        onDone = { (errorMsg, latest) ->
-                            if (errorMsg == null) performSubtleHaptic()
-                            val resolved = latest ?: controller.snapshot(persistClock = false)
-                            render(resolved)
-
-                            scheduleForegroundRefresh(resolved)
-                            if (errorMsg != null) alert(errorMsg)
+                        onDone = { latest ->
+                            performSubtleHaptic()
+                            render(latest)
+                            scheduleForegroundRefresh(latest)
                         }
                     )
                 }

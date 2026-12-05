@@ -3,6 +3,7 @@ package ir.night.guard
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.SystemClock
+import android.provider.Settings
 import java.time.Instant
 
 /**
@@ -61,9 +62,38 @@ class GuardStore(context: Context) {
         get() = prefs.getString(KEY_PRAYER_SOURCE, "offline") ?: "offline"
         set(value) = commitEdit { putString(KEY_PRAYER_SOURCE, value) }
 
-    var testLockEndSeconds: Long
-        get() = prefs.getLong(KEY_TEST_LOCK_END, 0L)
-        set(value) = commitEdit { putLong(KEY_TEST_LOCK_END, value) }
+    private val bootCount by lazy { Settings.Global.getInt(de.contentResolver, Settings.Global.BOOT_COUNT, -1) }
+
+    /** Project elapsed time onto the current clock for display and the next alarm. */
+    @Synchronized
+    fun sessionEndSeconds(nowMillis: Long, persist: Boolean = false): Long {
+        val wallEnd = prefs.getLong(KEY_TEST_LOCK_END, 0L)
+        if (wallEnd == 0L) return 0L
+        val now = nowMillis / 1000L
+        val elapsed = SystemClock.elapsedRealtime()
+        val onSameBoot = bootCount >= 0 && prefs.getInt(KEY_SESSION_BOOT, -1) == bootCount
+        if (onSameBoot) {
+            val remaining = prefs.getLong(KEY_SESSION_ELAPSED_END, 0L) - elapsed
+            val end = if (remaining <= 0L) now else (nowMillis + remaining + 999L) / 1000L
+            if (persist && kotlin.math.abs(end - wallEnd) > 1L) {
+                commitEdit { putLong(KEY_TEST_LOCK_END, end) }
+            }
+            return end
+        }
+
+        // Old installations and the first read after a reboot only have a wall-clock deadline.
+        val duration = prefs.getLong(KEY_SESSION_DURATION, NativePolicy.MAX_TEST_DURATION_MINUTES * 60L)
+        val remaining = (wallEnd * 1000L - nowMillis).coerceIn(0L, duration * 1000L)
+        val end = if (remaining == 0L) now else (nowMillis + remaining + 999L) / 1000L
+        if (persist && remaining > 0L && bootCount >= 0) {
+            commitEdit {
+                putInt(KEY_SESSION_BOOT, bootCount)
+                putLong(KEY_SESSION_ELAPSED_END, elapsed + remaining)
+                putLong(KEY_TEST_LOCK_END, end)
+            }
+        }
+        return end
+    }
 
     // Persisted UI theme preference; defaults to dark Liquid Glass theme
     var themeMode: String
@@ -91,7 +121,9 @@ class GuardStore(context: Context) {
         val elapsed = SystemClock.elapsedRealtime()
         val lastWall = prefs.getLong(KEY_LAST_WALL, 0L)
         val lastElapsed = prefs.getLong(KEY_LAST_ELAPSED, 0L)
-        val sameBootLikely = elapsed >= lastElapsed
+        val checkpointBoot = prefs.getInt(KEY_CLOCK_BOOT, -1)
+        val sameBootLikely = elapsed >= lastElapsed &&
+            (bootCount < 0 || checkpointBoot < 0 || checkpointBoot == bootCount)
         val suspicious = lastWall != 0L && sameBootLikely &&
             nowMillis + ROLLBACK_TOLERANCE_MS < lastWall + (elapsed - lastElapsed)
         val existing = prefs.getBoolean(KEY_CLOCK_SUSPECT, false)
@@ -103,6 +135,7 @@ class GuardStore(context: Context) {
             commitEdit {
                 putLong(KEY_LAST_WALL, nowMillis)
                 putLong(KEY_LAST_ELAPSED, elapsed)
+                putInt(KEY_CLOCK_BOOT, bootCount)
                 putBoolean(KEY_CLOCK_SUSPECT, result)
             }
         }
@@ -116,6 +149,7 @@ class GuardStore(context: Context) {
             putBoolean(KEY_CLOCK_SUSPECT, false)
             putLong(KEY_LAST_WALL, System.currentTimeMillis())
             putLong(KEY_LAST_ELAPSED, SystemClock.elapsedRealtime())
+            putInt(KEY_CLOCK_BOOT, bootCount)
         }
     }
 
@@ -144,6 +178,9 @@ class GuardStore(context: Context) {
         val end = Math.addExact(nowSeconds, durationSeconds)
         commitEdit {
             putLong(KEY_TEST_LOCK_END, end)
+            putLong(KEY_SESSION_DURATION, durationSeconds)
+            putInt(KEY_SESSION_BOOT, bootCount)
+            putLong(KEY_SESSION_ELAPSED_END, SystemClock.elapsedRealtime() + durationSeconds * 1000L)
         }
         return end
     }
@@ -151,7 +188,10 @@ class GuardStore(context: Context) {
     @Synchronized
     fun clearTestLock() {
         commitEdit {
-            putLong(KEY_TEST_LOCK_END, 0L)
+            remove(KEY_TEST_LOCK_END)
+            remove(KEY_SESSION_DURATION)
+            remove(KEY_SESSION_BOOT)
+            remove(KEY_SESSION_ELAPSED_END)
         }
     }
 
@@ -178,8 +218,12 @@ class GuardStore(context: Context) {
         private const val KEY_PRAYER_SOURCE = "prayer_source"
         private const val KEY_LAST_WALL = "last_wall"
         private const val KEY_LAST_ELAPSED = "last_elapsed"
+        private const val KEY_CLOCK_BOOT = "clock_checkpoint_boot"
         private const val KEY_CLOCK_SUSPECT = "clock_suspect"
         private const val KEY_TEST_LOCK_END = "test_lock_end_sec"
+        private const val KEY_SESSION_DURATION = "session_duration_seconds"
+        private const val KEY_SESSION_BOOT = "session_boot_count"
+        private const val KEY_SESSION_ELAPSED_END = "session_end_elapsed_ms"
         private const val KEY_THEME_MODE = "theme_mode"
     }
 }

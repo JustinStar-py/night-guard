@@ -46,7 +46,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          gradle --no-daemon --stacktrace :app:assembleDebug
+          gradle --no-daemon --stacktrace :app:testDebugUnitTest :app:assembleDebug
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:

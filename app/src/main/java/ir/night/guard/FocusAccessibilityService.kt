@@ -31,10 +31,32 @@ class FocusAccessibilityService : AccessibilityService() {
     private var screenReceiverRegistered = false
     private var lastLockAttempt = -1_000L
 
+    private val boundaryTick = Runnable {
+        boundaryAt = null
+        // Refresh the visible window even if an inexact system alarm arrives late.
+        refresh()
+        GuardRuntime.policyExecutor.execute { controller.reconcile("visible-boundary") }
+    }
+    private var boundaryAt: Long? = null
+    private val callCheck = Runnable { refresh() }
+
+    private fun scheduleVisibleBoundary(next: Long?) {
+        if (next == boundaryAt) return
+        GuardRuntime.mainHandler.removeCallbacks(boundaryTick)
+        boundaryAt = next
+        if (next != null) {
+            GuardRuntime.mainHandler.postDelayed(boundaryTick, (next - System.currentTimeMillis()).coerceAtLeast(1L))
+        }
+    }
+
     private val screenEvents = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
-                Intent.ACTION_SCREEN_OFF -> removeOverlay()
+                Intent.ACTION_SCREEN_OFF -> {
+                    scheduleVisibleBoundary(null)
+                    GuardRuntime.mainHandler.removeCallbacks(callCheck)
+                    removeOverlay()
+                }
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> refresh(afterWake = true)
             }
         }
@@ -76,11 +98,19 @@ class FocusAccessibilityService : AccessibilityService() {
         val snapshot = controller.snapshot()
         val session = controller.isKioskActive(snapshot)
         val foreground = foregroundPackage
+        val selectedBlocked = controller.store.armed && snapshot.has(NativePolicy.BLOCK_SELECTED) &&
+            foreground != null && foreground in controller.store.selectedPackages
         val locked = getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != false
         val interactive = getSystemService(PowerManager::class.java)?.isInteractive == true
         val audioMode = getSystemService(AudioManager::class.java)?.mode
         val callActive = audioMode == AudioManager.MODE_RINGTONE ||
             audioMode == AudioManager.MODE_IN_CALL || audioMode == AudioManager.MODE_IN_COMMUNICATION
+        scheduleVisibleBoundary(if (interactive) PolicyScheduler.nextBoundaryMillis(snapshot, controller.store) else null)
+        GuardRuntime.mainHandler.removeCallbacks(callCheck)
+        if (interactive && !locked && callActive && (session || selectedBlocked)) {
+            // A call can end without changing the foreground window, including on Android 10.
+            GuardRuntime.mainHandler.postDelayed(callCheck, 2_000L)
+        }
         if (locked || !interactive || callActive) {
             removeOverlay()
             return
@@ -95,8 +125,7 @@ class FocusAccessibilityService : AccessibilityService() {
         val display = NativePolicy.focusDisplay(
             focusSession = session,
             strictMode = controller.store.strictMode,
-            selectedAppBlocked = controller.store.armed && snapshot.has(NativePolicy.BLOCK_SELECTED) &&
-                foreground != null && foreground in controller.store.selectedPackages,
+            selectedAppBlocked = selectedBlocked,
             exemptWindow = foreground == null || (foreground in exemptions && !canRelockOwnScreen)
         )
         when (display) {
@@ -162,11 +191,15 @@ class FocusAccessibilityService : AccessibilityService() {
     override fun onInterrupt() = removeOverlay()
 
     override fun onDestroy() {
+        scheduleVisibleBoundary(null)
+        GuardRuntime.mainHandler.removeCallbacks(callCheck)
         if (GuardRuntime.focusService === this) {
             GuardRuntime.focusService = null
             val app = applicationContext
             GuardRuntime.policyExecutor.execute {
-                runCatching { MessageQuietMode.reconcile(app, controller.store, strictFocus = false) }
+                if (GuardRuntime.focusService == null) {
+                    runCatching { MessageQuietMode.reconcile(app, controller.store, strictFocus = false) }
+                }
             }
         }
         removeOverlay()
