@@ -69,6 +69,11 @@ class GuardStore(context: Context) {
         get() = prefs.getBoolean(KEY_TEST_POLICIES_APPLIED, false)
         set(value) = commitEdit { putBoolean(KEY_TEST_POLICIES_APPLIED, value) }
 
+    // Persisted UI theme preference; defaults to dark Liquid Glass theme
+    var themeMode: String
+        get() = prefs.getString(KEY_THEME_MODE, THEME_DARK) ?: THEME_DARK
+        set(value) = commitEdit { putString(KEY_THEME_MODE, value) }
+
     fun savePrayerTime(day: String, noonSeconds: Long, source: String) {
         commitEdit {
             putString(KEY_PRAYER_DAY, day)
@@ -162,6 +167,9 @@ class GuardStore(context: Context) {
     }
 
     companion object {
+        const val THEME_DARK = "dark"
+        const val THEME_LIGHT = "light"
+
         private const val ROLLBACK_TOLERANCE_MS = 5L * 60_000L
         private const val CHECKPOINT_INTERVAL_MS = 60_000L
 
@@ -182,5 +190,6 @@ class GuardStore(context: Context) {
         private const val KEY_CLOCK_SUSPECT = "clock_suspect"
         private const val KEY_TEST_LOCK_END = "test_lock_end_sec"
         private const val KEY_TEST_POLICIES_APPLIED = "test_policies_applied"
+        private const val KEY_THEME_MODE = "theme_mode"
     }
 }

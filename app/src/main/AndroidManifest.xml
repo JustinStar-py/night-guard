@@ -24,7 +24,7 @@
         android:fullBackupContent="false"
         android:usesCleartextTraffic="false"
         android:supportsRtl="true"
-        android:theme="@android:style/Theme.Material.Light.NoActionBar"
+        android:theme="@android:style/Theme.Material.NoActionBar"
         android:directBootAware="true">
 
         <activity

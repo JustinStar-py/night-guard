@@ -1,7 +1,9 @@
 package ir.yazd.guard
 
 import android.Manifest
+import android.animation.ValueAnimator
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.AlarmManager
 import android.app.AlertDialog
 import android.app.NotificationChannel
@@ -10,9 +12,20 @@ import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.graphics.RadialGradient
+import android.graphics.Rect
+import android.graphics.Shader
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
+import android.graphics.drawable.LayerDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -23,9 +36,12 @@ import android.provider.Settings
 import android.telephony.SmsManager
 import android.text.InputType
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -34,6 +50,7 @@ import java.time.Duration
 import java.time.Instant
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /** Native Kotlin UI. Restrictive system policies require separate Device Owner provisioning. */
 class MainActivity : Activity() {
@@ -56,6 +73,7 @@ class MainActivity : Activity() {
     private var page = 0
     private var busy = false
     private var density = 1f
+    private var isLowRamDevice = false
 
     private var topInset = 0
     private var bottomInset = 0
@@ -66,6 +84,13 @@ class MainActivity : Activity() {
 
     private val regularTypeface by lazy { Typeface.create("sans-serif", Typeface.NORMAL) }
     private val boldTypeface by lazy { Typeface.create("sans-serif-medium", Typeface.BOLD) }
+
+    private val p: Palette
+        get() = Palette.current
+
+    // Keep night-screen dialogs dark even if day theme is set to light
+    private fun dialogPalette(): Palette =
+        if (showingNightScreen == true) Palette.DarkPalette else Palette.current
 
     private val refreshTick = Runnable {
         if (!isUiActive()) return@Runnable
@@ -93,11 +118,22 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         density = resources.displayMetrics.density
+        isLowRamDevice = getSystemService(ActivityManager::class.java)?.isLowRamDevice == true
         controller = GuardRuntime.coordinator(this)
+        Palette.current = if (controller.store.themeMode == GuardStore.THEME_LIGHT) {
+            Palette.LightPalette
+        } else {
+            Palette.DarkPalette
+        }
+
         window.decorView.layoutDirection = View.LAYOUT_DIRECTION_RTL
+        window.decorView.isForceDarkAllowed = false
+        window.isNavigationBarContrastEnforced = false
         if (Build.VERSION.SDK_INT >= 30) {
             window.setDecorFitsSystemWindows(false)
         }
+        window.setBackgroundDrawable(appBackdrop(Palette.current))
+
         createNotificationChannel()
         render()
         if (savedInstanceState == null && showingNightScreen != true) {
@@ -266,14 +302,126 @@ class MainActivity : Activity() {
 
     private fun dp(value: Int): Int = (value * density + 0.5f).toInt()
 
-    private fun shape(color: Int, radius: Int = 18, stroke: Int? = null): GradientDrawable =
-        GradientDrawable().apply {
-            setColor(color)
-            cornerRadius = dp(radius).toFloat()
-            stroke?.let { setStroke(dp(1), it) }
-        }
+    private fun dpf(value: Float): Float = value * density
 
-    private fun text(label: String, size: Float, color: Int = INK, bold: Boolean = false): TextView =
+    private fun strokePx(dpVal: Float = 0.75f): Int = maxOf(1, (dpVal * density).roundToInt())
+
+    private fun appBackdrop(palette: Palette): Drawable = AppBackdropDrawable(palette)
+
+    // Builds a Liquid Glass surface: translucent fill, 0.75dp hairline stroke, and optional 40dp top sheen
+    private fun glass(
+        radiusDp: Int = R_CARD,
+        fill: Int = p.glassFill,
+        stroke: Int = p.hairline,
+        sheen: Boolean = true,
+        sheenColor: Int = p.sheen,
+        strokeDp: Float = 0.75f
+    ): Drawable {
+        val strokeWidth = strokePx(strokeDp)
+        val radiusPx = dpf(radiusDp.toFloat())
+        val base = GradientDrawable().apply {
+            setColor(fill)
+            cornerRadius = radiusPx
+            if (stroke != Color.TRANSPARENT) {
+                setStroke(strokeWidth, stroke)
+            }
+        }
+        if (!sheen || sheenColor == Color.TRANSPARENT) return base
+
+        val innerRadius = (radiusPx - strokeWidth).coerceAtLeast(0f)
+        val sheenLayer = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(sheenColor, sheenColor and 0x00FFFFFF)
+        ).apply {
+            cornerRadii = floatArrayOf(
+                innerRadius, innerRadius,
+                innerRadius, innerRadius,
+                0f, 0f,
+                0f, 0f
+            )
+        }
+        return LayerDrawable(arrayOf(base, sheenLayer)).apply {
+            setLayerHeight(1, dp(SHEEN_HEIGHT_DP))
+            setLayerGravity(1, Gravity.TOP or Gravity.FILL_HORIZONTAL)
+            setLayerInset(1, strokeWidth, strokeWidth, strokeWidth, 0)
+        }
+    }
+
+    // Neutral Liquid Glass gradient surface for the hero card
+    private fun glassGradient(
+        radiusDp: Int,
+        startColor: Int,
+        endColor: Int,
+        stroke: Int = p.hairline,
+        sheen: Boolean = true
+    ): Drawable {
+        val strokeWidth = strokePx(0.75f)
+        val radiusPx = dpf(radiusDp.toFloat())
+        val base = GradientDrawable(
+            GradientDrawable.Orientation.TL_BR,
+            intArrayOf(startColor, endColor)
+        ).apply {
+            cornerRadius = radiusPx
+            setStroke(strokeWidth, stroke)
+        }
+        if (!sheen) return base
+
+        val innerRadius = (radiusPx - strokeWidth).coerceAtLeast(0f)
+        val sheenLayer = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(p.sheen, p.sheen and 0x00FFFFFF)
+        ).apply {
+            cornerRadii = floatArrayOf(
+                innerRadius, innerRadius,
+                innerRadius, innerRadius,
+                0f, 0f,
+                0f, 0f
+            )
+        }
+        return LayerDrawable(arrayOf(base, sheenLayer)).apply {
+            setLayerHeight(1, dp(SHEEN_HEIGHT_DP))
+            setLayerGravity(1, Gravity.TOP or Gravity.FILL_HORIZONTAL)
+            setLayerInset(1, strokeWidth, strokeWidth, strokeWidth, 0)
+        }
+    }
+
+    // Spring scale feedback (0.97) respecting reduced-motion and low-RAM devices; always returns false
+    private fun pressable(target: View): View {
+        target.setOnTouchListener { v, event ->
+            val animEnabled = !isLowRamDevice && ValueAnimator.areAnimatorsEnabled()
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    if (animEnabled) {
+                        v.animate().cancel()
+                        v.animate()
+                            .scaleX(0.97f)
+                            .scaleY(0.97f)
+                            .setDuration(90L)
+                            .setInterpolator(DecelerateInterpolator())
+                            .start()
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.animate().cancel()
+                    if (animEnabled) {
+                        v.animate()
+                            .scaleX(1f)
+                            .scaleY(1f)
+                            .setDuration(200L)
+                            .setInterpolator(OvershootInterpolator(2f))
+                            .start()
+                    } else {
+                        v.scaleX = 1f
+                        v.scaleY = 1f
+                    }
+                }
+            }
+            false
+        }
+        return target
+    }
+
+    private fun text(label: String, size: Float, color: Int = p.ink, bold: Boolean = false): TextView =
         TextView(this).apply {
             text = label
             textSize = size
@@ -298,15 +446,16 @@ class MainActivity : Activity() {
 
     private fun card(
         parent: LinearLayout = root,
-        fill: Int = Color.WHITE,
-        radius: Int = 22,
-        padding: Int = 18,
+        fill: Int = p.glassFill,
+        stroke: Int = p.hairline,
+        radius: Int = R_CARD,
+        padding: Int = 20,
         block: LinearLayout.() -> Unit
     ) {
         val panel = vertical().apply {
-            background = shape(fill, radius)
+            background = glass(radiusDp = radius, fill = fill, stroke = stroke, sheen = true)
             setPadding(dp(padding), dp(padding), dp(padding), dp(padding))
-            elevation = dp(1).toFloat()
+            elevation = 0f
         }
         parent.addView(panel, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
         panel.block()
@@ -317,9 +466,15 @@ class MainActivity : Activity() {
     }
 
     private fun pill(label: String, good: Boolean = true): TextView =
-        text(label, 11f, if (good) GREEN else AMBER, true).apply {
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-            background = shape(if (good) GREEN_BG else AMBER_BG, 12)
+        text(label, 12f, if (good) p.green else p.amber, true).apply {
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            background = glass(
+                radiusDp = R_PILL,
+                fill = if (good) p.greenBg else p.amberBg,
+                stroke = p.hairline,
+                sheen = false
+            )
+            elevation = 0f
         }
 
     private fun item(
@@ -333,49 +488,62 @@ class MainActivity : Activity() {
     ) {
         val wrap = row().apply {
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(73)
+            minimumHeight = dp(68)
         }
-        val icon = text(symbol, 24f, BLUE, true).apply {
+        val icon = text(symbol, 22f, p.blueText, true).apply {
             gravity = Gravity.CENTER
-            background = shape(PALE, 14)
+            background = glass(
+                radiusDp = R_INNER,
+                fill = p.blueGlow,
+                stroke = p.blueRim,
+                sheen = false
+            )
+            elevation = 0f
         }
-        wrap.addView(icon, LinearLayout.LayoutParams(dp(47), dp(47)).apply { marginEnd = dp(12) })
+        wrap.addView(icon, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(12) })
         val label = vertical()
-        label.addView(text(heading, 15.5f, INK, true))
-        label.addView(text(detail, 12.5f, MUTED))
+        label.addView(text(heading, 16f, p.ink, true))
+        label.addView(text(detail, 13f, p.muted))
         wrap.addView(label, LinearLayout.LayoutParams(0, -2, 1f))
-        val act = text(actionText, 12f, if (enabled) BLUE else MUTED, true).apply {
+        val act = text(actionText, 12f, if (enabled) p.blueText else p.muted, true).apply {
             gravity = Gravity.CENTER
-            setPadding(dp(10), dp(9), dp(10), dp(9))
-            background = shape(if (enabled) PALE else BG, 12)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = glass(
+                radiusDp = R_PILL,
+                fill = if (enabled) p.blueGlow else p.disabled,
+                stroke = if (enabled) p.blueRim else p.hairline,
+                sheen = false
+            )
+            elevation = 0f
         }
-        wrap.addView(act)
+        wrap.addView(act, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
         wrap.setOnClickListener { callback() }
+        pressable(wrap)
         parent.addView(wrap)
     }
 
     private fun divider(parent: LinearLayout) {
         parent.addView(
-            View(this).apply { setBackgroundColor(LINE) },
-            LinearLayout.LayoutParams(-1, dp(1)).apply {
-                topMargin = dp(10)
-                bottomMargin = dp(10)
+            View(this).apply { setBackgroundColor(p.line) },
+            LinearLayout.LayoutParams(-1, strokePx(0.75f)).apply {
+                topMargin = dp(12)
+                bottomMargin = dp(12)
             }
         )
     }
 
     private fun section(title: String, subtitle: String? = null) {
         root.addView(
-            text(title, 18f, INK, true),
+            text(title, 18f, p.ink, true),
             LinearLayout.LayoutParams(-1, -2).apply {
-                topMargin = dp(13)
+                topMargin = dp(16)
                 bottomMargin = dp(4)
             }
         )
         if (subtitle != null) {
             root.addView(
-                text(subtitle, 12f, MUTED),
-                LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) }
+                text(subtitle, 12f, p.muted),
+                LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) }
             )
         }
     }
@@ -386,7 +554,11 @@ class MainActivity : Activity() {
             return
         }
         ensureDayShell()
-        configureSystemBars(lightIcons = true, statusColor = BG, navColor = Color.WHITE)
+        configureSystemBars(
+            lightIcons = !p.isDark,
+            statusColor = Color.TRANSPARENT,
+            navColor = Color.TRANSPARENT
+        )
         root.removeAllViews()
         header()
         when (page) {
@@ -400,7 +572,8 @@ class MainActivity : Activity() {
 
     private fun ensureDayShell() {
         if (showingNightScreen == false && dayShell != null) return
-        val outer = vertical().apply { setBackgroundColor(BG) }
+        // Leave outer transparent so window appBackdrop() radial glows remain visible
+        val outer = vertical()
         val scroll = ScrollView(this).apply {
             isFillViewport = true
             clipToPadding = false
@@ -410,7 +583,15 @@ class MainActivity : Activity() {
         outer.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
 
         val bar = buildBottomNav()
-        outer.addView(bar, LinearLayout.LayoutParams(-1, -2))
+        outer.addView(
+            bar,
+            LinearLayout.LayoutParams(-1, dp(NAV_BAR_HEIGHT_DP)).apply {
+                marginStart = dp(20)
+                marginEnd = dp(20)
+                topMargin = dp(8)
+                bottomMargin = bottomInset + dp(NAV_BAR_BOTTOM_MARGIN_DP)
+            }
+        )
 
         dayShell = outer
         dayScroll = scroll
@@ -425,26 +606,48 @@ class MainActivity : Activity() {
 
     private fun applyDayPadding() {
         if (::root.isInitialized) {
-            root.setPadding(dp(20), topInset + dp(17), dp(20), dp(24))
+            root.setPadding(
+                dp(20),
+                topInset + dp(16),
+                dp(20),
+                dp(NAV_BAR_HEIGHT_DP + NAV_BAR_BOTTOM_MARGIN_DP)
+            )
         }
-        dayNavBar?.setPadding(dp(8), dp(8), dp(8), bottomInset + dp(8))
+        dayNavBar?.let { bar ->
+            val lp = bar.layoutParams as? LinearLayout.LayoutParams ?: return@let
+            val desiredBottom = bottomInset + dp(NAV_BAR_BOTTOM_MARGIN_DP)
+            if (lp.bottomMargin != desiredBottom) {
+                lp.bottomMargin = desiredBottom
+                bar.layoutParams = lp
+            }
+        }
     }
 
     private fun buildBottomNav(): LinearLayout {
-        val bar = row().apply { setBackgroundColor(Color.WHITE) }
+        val bar = row().apply {
+            background = glass(
+                radiusDp = R_BAR,
+                fill = p.glassBar,
+                stroke = p.hairline,
+                sheen = true
+            )
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            elevation = 0f
+        }
         val labels = listOf("خانه", "محافظت", "دسترسی‌ها", "پیشرفت")
         val symbols = listOf("⌂", "♢", "⚙", "◉")
         val cells = ArrayList<LinearLayout>(4)
         val icons = ArrayList<TextView>(4)
         val texts = ArrayList<TextView>(4)
 
-        for (i in 0..3) {
+        for (i in labels.indices) {
             val cell = vertical().apply {
                 gravity = Gravity.CENTER
-                setPadding(dp(2), dp(8), dp(2), dp(8))
+                setPadding(dp(4), dp(4), dp(4), dp(4))
+                elevation = 0f
             }
-            val iconView = text(symbols[i], 22f, MUTED, true).apply { gravity = Gravity.CENTER }
-            val labelView = text(labels[i], 11.5f, MUTED, false).apply { gravity = Gravity.CENTER }
+            val iconView = text(symbols[i], 20f, p.muted, true).apply { gravity = Gravity.CENTER }
+            val labelView = text(labels[i], 12f, p.muted, false).apply { gravity = Gravity.CENTER }
             cell.addView(iconView)
             cell.addView(labelView)
             cell.setOnClickListener {
@@ -454,7 +657,14 @@ class MainActivity : Activity() {
                     render()
                 }
             }
-            bar.addView(cell, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(3) })
+            pressable(cell)
+            // Add spacing strictly between cells to keep capsule symmetry
+            bar.addView(
+                cell,
+                LinearLayout.LayoutParams(0, -1, 1f).apply {
+                    if (i < labels.lastIndex) marginEnd = dp(4)
+                }
+            )
             cells.add(cell)
             icons.add(iconView)
             texts.add(labelView)
@@ -468,70 +678,99 @@ class MainActivity : Activity() {
     private fun updateNavSelection() {
         for (i in navCells.indices) {
             val selected = i == page
-            navCells[i].background = shape(if (selected) PALE else Color.WHITE, 14)
-            navIcons[i].setTextColor(if (selected) BLUE else MUTED)
-            navLabels[i].setTextColor(if (selected) BLUE else MUTED)
+            navCells[i].background = if (selected) {
+                glass(
+                    radiusDp = R_NAV_PILL,
+                    fill = p.blueGlow,
+                    stroke = p.blueRim,
+                    sheen = false
+                )
+            } else {
+                null
+            }
+            if (!selected) {
+                navCells[i].setBackgroundColor(Color.TRANSPARENT)
+            }
+            navIcons[i].setTextColor(if (selected) p.blueText else p.muted)
+            navLabels[i].setTextColor(if (selected) p.blueText else p.muted)
             navLabels[i].typeface = if (selected) boldTypeface else regularTypeface
         }
     }
 
     private fun header() {
         val head = row()
-        val brand = text("✦", 27f, Color.WHITE, true).apply {
+        val brand = text("✦", 26f, Color.WHITE, true).apply {
             gravity = Gravity.CENTER
-            background = shape(BLUE, 15)
+            background = glass(
+                radiusDp = R_INNER,
+                fill = p.blue,
+                stroke = p.blueRim,
+                sheen = true
+            )
+            elevation = 0f
         }
-        head.addView(brand, LinearLayout.LayoutParams(dp(51), dp(51)).apply { marginEnd = dp(12) })
+        head.addView(brand, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(12) })
         val names = vertical()
-        names.addView(text("محافظ خواب شب", 23f, INK, true))
-        names.addView(text("آرامش بیشتر، تمرکز بهتر", 12.5f, MUTED))
+        names.addView(text("محافظ خواب شب", 24f, p.ink, true))
+        names.addView(text("آرامش بیشتر، تمرکز بهتر", 12f, p.muted))
         head.addView(names, LinearLayout.LayoutParams(0, -2, 1f))
         head.addView(pill(if (controller.store.armed) "فعال" else "آزمایشی", controller.store.armed))
-        root.addView(head, LinearLayout.LayoutParams(-1, dp(61)).apply { bottomMargin = dp(23) })
+        root.addView(head, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(20) })
     }
 
     private fun home(s: GuardSnapshot) {
-        val gradient = GradientDrawable(
-            GradientDrawable.Orientation.TL_BR,
-            intArrayOf(Color.rgb(36, 61, 117), Color.rgb(69, 104, 230))
-        ).apply {
-            cornerRadius = dp(26).toFloat()
-        }
+        // Neutral Liquid Glass hero card with subtle gradient; accents live on icon and status pill
         val hero = vertical().apply {
-            background = gradient
-            setPadding(dp(22), dp(23), dp(22), dp(24))
+            background = glassGradient(
+                radiusDp = R_CARD,
+                startColor = p.heroA,
+                endColor = p.heroB,
+                stroke = p.hairline,
+                sheen = true
+            )
+            setPadding(dp(24), dp(24), dp(24), dp(24))
+            elevation = 0f
         }
-        hero.addView(text("☾  برنامه خواب", 16f, Color.rgb(218, 230, 255), true))
-        space(hero, 10)
-        hero.addView(text("۲۳:۰۰   —   ۰۵:۰۰", 29f, Color.WHITE, true))
-        space(hero, 7)
+        hero.addView(text("☾  برنامه خواب", 16f, p.blueText, true))
+        space(hero, 12)
+        hero.addView(text("۲۳:۰۰   —   ۰۵:۰۰", 32f, p.ink, true))
+        space(hero, 8)
         hero.addView(
             text(
                 if (controller.store.armed) "قفل شب هر شب به‌صورت خودکار اجرا می‌شود."
                 else "برای فعال‌کردن محافظ، ابتدا دسترسی‌ها را بررسی کن.",
-                13f,
-                Color.rgb(224, 233, 255)
+                14f,
+                p.heroSub
             )
         )
-        space(hero, 15)
+        space(hero, 16)
+        val ownerReady = controller.isDeviceOwner
         val state = text(
-            if (controller.isDeviceOwner) "حالت مدیریتی کامل: آماده"
+            if (ownerReady) "حالت مدیریتی کامل: آماده"
             else "فعال‌سازی اولیه لازم است",
             12f,
-            Color.WHITE,
+            if (ownerReady) p.green else p.blueText,
             true
         ).apply {
-            background = shape(Color.rgb(99, 129, 225), 12)
-            setPadding(dp(13), dp(10), dp(13), dp(10))
+            background = glass(
+                radiusDp = R_PILL,
+                fill = if (ownerReady) p.greenBg else p.heroStateFill,
+                stroke = if (ownerReady) p.hairline else p.blueRim,
+                sheen = false
+            )
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            elevation = 0f
         }
-        hero.addView(state)
-        root.addView(hero, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(19) })
+        hero.addView(state, LinearLayout.LayoutParams(-2, -2))
+        root.addView(hero, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(16) })
 
         if (s.clockSuspect) {
-            card(fill = Color.rgb(255, 241, 233)) {
-                addView(text("ساعت گوشی نیاز به بررسی دارد", 16f, Color.rgb(164, 76, 30), true))
-                addView(text("ممکن است زمان قفل درست محاسبه نشود.", 13f, MUTED))
+            card(fill = p.warnFill, stroke = p.hairline) {
+                addView(text("ساعت گوشی نیاز به بررسی دارد", 16f, p.warnTitle, true))
+                space(this, 4)
+                addView(text("ممکن است زمان قفل درست محاسبه نشود.", 13f, p.muted))
                 if (s.has(NativePolicy.PRAYER_WINDOW)) {
+                    space(this, 8)
                     item(this, "!", "تأیید ساعت", "با رمز فرد مورد اعتماد", "بررسی") {
                         reviewClockAlert()
                     }
@@ -570,11 +809,11 @@ class MainActivity : Activity() {
                 render()
             }
         }
-        card(fill = PALE) {
-            addView(text("دسترسی‌های لازم", 16f, INK, true))
-            space(this, 6)
-            addView(text("با یک لمس، مستقیم به تنظیمات اندروید برو.", 13f, MUTED))
-            space(this, 10)
+        card(fill = p.pale, stroke = p.blueRim) {
+            addView(text("دسترسی‌های لازم", 16f, p.ink, true))
+            space(this, 4)
+            addView(text("با یک لمس، مستقیم به تنظیمات اندروید برو.", 13f, p.muted))
+            space(this, 12)
             buttonIn(this, "بررسی دسترسی‌ها", true) {
                 page = 2
                 render()
@@ -644,11 +883,53 @@ class MainActivity : Activity() {
                 configureTrustedCode()
             }
         }
+        // Visual theme preference switch: always accessible in day mode without canEdit() restriction
+        section("ظاهر برنامه", "تغییر تم روزانه؛ صفحه قفل شب همیشه مشکی خالص می‌ماند")
+        card {
+            val switchContainer = row().apply {
+                background = glass(
+                    radiusDp = R_INNER,
+                    fill = p.glassInner,
+                    stroke = p.hairline,
+                    sheen = false
+                )
+                setPadding(dp(4), dp(4), dp(4), dp(4))
+                elevation = 0f
+            }
+            val darkSelected = p.isDark
+            val darkBtn = text("☾  تیره", 14f, if (darkSelected) Color.WHITE else p.muted, true).apply {
+                gravity = Gravity.CENTER
+                setPadding(dp(12), dp(12), dp(12), dp(12))
+                background = if (darkSelected) {
+                    glass(radiusDp = R_PILL, fill = p.blue, stroke = p.blueRim, sheen = true)
+                } else {
+                    null
+                }
+                if (!darkSelected) setBackgroundColor(Color.TRANSPARENT)
+                setOnClickListener { applyThemeMode(GuardStore.THEME_DARK) }
+            }
+            val lightBtn = text("☀  روشن", 14f, if (!darkSelected) Color.WHITE else p.muted, true).apply {
+                gravity = Gravity.CENTER
+                setPadding(dp(12), dp(12), dp(12), dp(12))
+                background = if (!darkSelected) {
+                    glass(radiusDp = R_PILL, fill = p.blue, stroke = p.blueRim, sheen = true)
+                } else {
+                    null
+                }
+                if (darkSelected) setBackgroundColor(Color.TRANSPARENT)
+                setOnClickListener { applyThemeMode(GuardStore.THEME_LIGHT) }
+            }
+            pressable(darkBtn)
+            pressable(lightBtn)
+            switchContainer.addView(darkBtn, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(4) })
+            switchContainer.addView(lightBtn, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(switchContainer, LinearLayout.LayoutParams(-1, -2))
+        }
         if (!controller.store.armed) {
-            card(fill = PALE) {
-                addView(text("شروع محافظت", 17f, INK, true))
-                space(this, 5)
-                addView(text("قبل از شروع، مجوزها و تماس اضطراری را آزمایش کن.", 13f, MUTED))
+            card(fill = p.pale, stroke = p.blueRim) {
+                addView(text("شروع محافظت", 18f, p.ink, true))
+                space(this, 4)
+                addView(text("قبل از شروع، مجوزها و تماس اضطراری را آزمایش کن.", 13f, p.muted))
                 space(this, 12)
                 buttonIn(this, "شروع حالت سخت‌گیرانه", true) { confirmArm() }
             }
@@ -660,18 +941,33 @@ class MainActivity : Activity() {
             }
         }
         if (!controller.canEdit(s) && controller.store.armed) {
-            card(fill = Color.rgb(255, 247, 234)) {
-                addView(text("تغییر تنظیمات فعلاً بسته است", 14f, AMBER, true))
-                space(this, 6)
+            card(fill = p.lockWarnFill, stroke = p.hairline) {
+                addView(text("تغییر تنظیمات فعلاً بسته است", 14f, p.amber, true))
+                space(this, 4)
                 addView(
                     text(
                         "از نیم ساعت قبل تا نیم ساعت بعد از اذان ظهر می‌توانی قوانین را تغییر بدهی.",
-                        12.5f,
-                        MUTED
+                        13f,
+                        p.muted
                     )
                 )
             }
         }
+    }
+
+    // Persists selected theme, updates backdrop, and rebuilds day shell immediately
+    private fun applyThemeMode(mode: String) {
+        if (controller.store.themeMode == mode) return
+        controller.store.themeMode = mode
+        Palette.current = if (mode == GuardStore.THEME_LIGHT) {
+            Palette.LightPalette
+        } else {
+            Palette.DarkPalette
+        }
+        window.setBackgroundDrawable(appBackdrop(Palette.current))
+        dayShell = null
+        showingNightScreen = null
+        render()
     }
 
     private fun permissions() {
@@ -770,14 +1066,15 @@ class MainActivity : Activity() {
                 appInfo()
             }
         }
-        card(fill = PALE) {
-            addView(text("تفاوت دو حالت", 16f, INK, true))
-            space(this, 6)
+        // Intentionally NO pressable() on this card to keep the 7-tap Device Owner exit trigger hidden
+        card(fill = p.pale, stroke = p.blueRim) {
+            addView(text("تفاوت دو حالت", 16f, p.ink, true))
+            space(this, 8)
             addView(
                 text(
                     "Device Admin با یک دکمه فعال می‌شود، اما جلوی همه روش‌های حذف را نمی‌گیرد. برای محافظت قوی‌تر باید گوشی جداگانه در حالت Device Owner راه‌اندازی شود.",
-                    13.5f,
-                    MUTED
+                    14f,
+                    p.muted
                 )
             )
             // Hidden 7-tap trigger for direct Device Owner exit behind trusted password
@@ -788,26 +1085,26 @@ class MainActivity : Activity() {
     private fun progress() {
         section("پیشرفت من", "هر روز، یک قدم رو به جلو")
         val unlocked = GuardRuntime.isUserUnlocked(this)
-        val p = if (unlocked) getSharedPreferences("habit", MODE_PRIVATE) else null
-        val start = p?.getLong("start", System.currentTimeMillis()) ?: System.currentTimeMillis()
-        if (p != null && !p.contains("start")) p.edit().putLong("start", start).apply()
+        val pPrefs = if (unlocked) getSharedPreferences("habit", MODE_PRIVATE) else null
+        val start = pPrefs?.getLong("start", System.currentTimeMillis()) ?: System.currentTimeMillis()
+        if (pPrefs != null && !pPrefs.contains("start")) pPrefs.edit().putLong("start", start).apply()
         val days = Duration.ofMillis(System.currentTimeMillis() - start).toDays().coerceAtLeast(0)
-        card(fill = PALE) {
-            addView(text("$days", 48f, BLUE, true).apply { gravity = Gravity.CENTER })
-            addView(text("روز از شروع مسیر", 17f, INK, true).apply { gravity = Gravity.CENTER })
+        card(fill = p.pale, stroke = p.blueRim) {
+            addView(text("$days", 44f, p.blueText, true).apply { gravity = Gravity.CENTER })
+            addView(text("روز از شروع مسیر", 18f, p.ink, true).apply { gravity = Gravity.CENTER })
             space(this, 12)
-            addView(text("این عدد برای کمک به پیگیری عادته، نه قضاوت‌کردن درباره خودت.", 13f, MUTED))
+            addView(text("این عدد برای کمک به پیگیری عادته، نه قضاوت‌کردن درباره خودت.", 13f, p.muted))
         }
-        if (p != null) {
+        if (pPrefs != null) {
             card {
                 item(this, "↻", "شروع دوباره شمارنده", "با تأیید خودت", "شروع") {
                     showDialog(
-                        AlertDialog.Builder(this@MainActivity)
+                        dialogBuilder()
                             .setTitle("شروع دوباره")
                             .setMessage("شمارنده از امروز دوباره شروع شود؟")
                             .setNegativeButton("انصراف", null)
                             .setPositiveButton("بله") { _, _ ->
-                                p.edit().putLong("start", System.currentTimeMillis()).apply()
+                                pPrefs.edit().putLong("start", System.currentTimeMillis()).apply()
                                 render()
                             }
                     )
@@ -820,6 +1117,7 @@ class MainActivity : Activity() {
     }
 
     private fun renderNight(snapshot: GuardSnapshot) {
+        // Always pure OLED black regardless of selected day theme; no blobs, no animations, no blur
         configureSystemBars(lightIcons = false, statusColor = Color.BLACK, navColor = Color.BLACK)
         val realNight = controller.isRealNightActive(snapshot)
         val testOnly = snapshot.has(NativePolicy.TEST_LOCK) && !realNight
@@ -839,7 +1137,7 @@ class MainActivity : Activity() {
 
         val outer = vertical().apply { setBackgroundColor(Color.BLACK) }
         fun applyNightPadding() {
-            outer.setPadding(dp(27), topInset + dp(35), dp(27), bottomInset + dp(35))
+            outer.setPadding(dp(24), topInset + dp(32), dp(24), bottomInset + dp(32))
         }
         applyNightPadding()
         attachInsets(outer) { applyNightPadding() }
@@ -852,35 +1150,41 @@ class MainActivity : Activity() {
                 true
             ).apply {
                 gravity = Gravity.CENTER
-                background = shape(Color.rgb(58, 39, 16), 12)
-                setPadding(dp(12), dp(7), dp(12), dp(7))
+                background = glass(
+                    radiusDp = R_PILL,
+                    fill = Color.argb(0x33, 245, 181, 92),
+                    stroke = Color.argb(0x38, 255, 209, 138),
+                    sheen = false
+                )
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                elevation = 0f
             }
             outer.addView(simBadge, LinearLayout.LayoutParams(-2, -2).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
-                bottomMargin = dp(10)
+                bottomMargin = dp(12)
             })
         }
 
-        val top = text("☾", 72f, Color.rgb(119, 154, 231), true).apply { gravity = Gravity.CENTER }
+        val top = text("☾", 72f, Color.rgb(124, 155, 255), true).apply { gravity = Gravity.CENTER }
         outer.addView(top, LinearLayout.LayoutParams(-1, 0, 1.2f))
 
         val titleLabel = if (testOnly) "تایمر تست قفل" else "وقت استراحت است"
         outer.addView(
-            text(titleLabel, 28f, Color.WHITE, true).apply { gravity = Gravity.CENTER }
+            text(titleLabel, 32f, Color.rgb(236, 241, 250), true).apply { gravity = Gravity.CENTER }
         )
-        space(outer, 10)
+        space(outer, 12)
 
         val subtitleView = text(
             if (testOnly) formatTestCountdown(snapshot) else "گوشی تا ساعت ۰۵:۰۰ محدود می‌ماند.",
             15f,
-            Color.rgb(174, 187, 206)
+            Color.rgb(143, 157, 177)
         ).apply {
             gravity = Gravity.CENTER
         }
         outer.addView(subtitleView)
         nightCountdownView = if (testOnly) subtitleView else null
 
-        space(outer, 18)
+        space(outer, 20)
         nightButton(outer, "☎   تماس ضروری") { dial() }
         nightButton(outer, "✉   ارسال پیامک") { sms() }
         nightButton(outer, "◷   آلارم") { safeStart(Intent(AlarmClock.ACTION_SET_ALARM)) }
@@ -890,7 +1194,12 @@ class MainActivity : Activity() {
         // Show early exit button ONLY when TEST_LOCK is active and real night kiosk is NOT active
         if (testOnly) {
             val exitLabel = if (simulated) "✕   پایان پیش‌نمایش" else "✕   پایان تست"
-            nightButton(outer, exitLabel, Color.rgb(56, 30, 38)) { confirmEarlyExitTest() }
+            nightButton(
+                outer,
+                exitLabel,
+                fillColor = Color.argb(0x36, 190, 56, 82),
+                strokeColor = Color.argb(0x40, 240, 120, 140)
+            ) { confirmEarlyExitTest() }
         }
         space(outer, 28)
         outer.addView(
@@ -925,6 +1234,7 @@ class MainActivity : Activity() {
             return
         }
 
+        val dpPal = dialogPalette()
         val owner = controller.isDeviceOwner
         val container = vertical().apply {
             setPadding(dp(20), dp(12), dp(20), dp(8))
@@ -936,11 +1246,17 @@ class MainActivity : Activity() {
         } else {
             "شبیه‌سازی — بدون Device Owner: فقط صفحه شب و تایمر نمایش داده می‌شوند و برنامه‌های دیگر قفل نمی‌شوند."
         }
-        val banner = text(bannerText, 12.5f, if (owner) GREEN else AMBER, true).apply {
-            background = shape(if (owner) GREEN_BG else AMBER_BG, 14)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+        val banner = text(bannerText, 13f, if (owner) dpPal.green else dpPal.amber, true).apply {
+            background = glass(
+                radiusDp = R_INNER,
+                fill = if (owner) dpPal.greenBg else dpPal.amberBg,
+                stroke = dpPal.hairline,
+                sheen = false
+            )
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            elevation = 0f
         }
-        container.addView(banner, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) })
+        container.addView(banner, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(16) })
 
         val input = textInput("یا مدت دلخواه (۱ تا ۱۲۰ دقیقه)").apply {
             inputType = InputType.TYPE_CLASS_NUMBER
@@ -955,26 +1271,34 @@ class MainActivity : Activity() {
         fun updateChipSelection(selectedMinutes: Long?) {
             for (i in presets.indices) {
                 val active = presets[i] == selectedMinutes
-                chips[i].background = shape(if (active) BLUE else PALE, 12)
-                chips[i].setTextColor(if (active) Color.WHITE else BLUE)
+                chips[i].background = glass(
+                    radiusDp = R_PILL,
+                    fill = if (active) dpPal.blue else dpPal.glassInner,
+                    stroke = if (active) dpPal.blueRim else dpPal.hairline,
+                    sheen = active,
+                    sheenColor = dpPal.sheen
+                )
+                chips[i].setTextColor(if (active) Color.WHITE else dpPal.blueText)
             }
         }
 
         for (i in presets.indices) {
             val minutes = presets[i]
-            val chip = text("$minutes دقیقه", 12.5f, BLUE, true).apply {
+            val chip = text("$minutes دقیقه", 12f, dpPal.blueText, true).apply {
                 gravity = Gravity.CENTER
                 setPadding(dp(8), dp(10), dp(8), dp(10))
+                elevation = 0f
                 setOnClickListener {
                     input.setText(minutes.toString())
                     input.setSelection(input.text.length)
                     updateChipSelection(minutes)
                 }
             }
+            pressable(chip)
             chipRow.addView(
                 chip,
                 LinearLayout.LayoutParams(0, -2, 1f).apply {
-                    if (i < presets.lastIndex) marginEnd = dp(6)
+                    if (i < presets.lastIndex) marginEnd = dp(8)
                 }
             )
             chips.add(chip)
@@ -985,7 +1309,7 @@ class MainActivity : Activity() {
         container.addView(input, LinearLayout.LayoutParams(-1, -2))
 
         showDialog(
-            AlertDialog.Builder(this)
+            dialogBuilder()
                 .setTitle("تایمر تست قفل")
                 .setView(container)
                 .setNegativeButton("انصراف", null)
@@ -1027,7 +1351,7 @@ class MainActivity : Activity() {
 
         if (!controller.store.armed) {
             showDialog(
-                AlertDialog.Builder(this)
+                dialogBuilder()
                     .setTitle("پایان زودهنگام تست")
                     .setMessage("تایمر تست متوقف شود و قفل آزمایشی برداشته شود؟")
                     .setNegativeButton("انصراف", null)
@@ -1044,10 +1368,10 @@ class MainActivity : Activity() {
         }
         val code = textInput("رمز فرد مورد اعتماد", password = true)
         showDialog(
-            AlertDialog.Builder(this)
+            dialogBuilder()
                 .setTitle("پایان زودهنگام تست")
                 .setMessage("چون حالت سخت‌گیرانه فعال است، خروج زودهنگام فقط با رمز فرد مورد اعتماد (بدون مصرف سهمیه آزادی ۴۸ ساعته) یا انتظار تا پایان تایمر ممکن است.")
-                .setView(code)
+                .setView(dialogInputWrap(code))
                 .setNegativeButton("انصراف", null)
                 .setPositiveButton("تأیید و پایان تست") { _, _ ->
                     val pw = code.text.toString().toCharArray()
@@ -1103,28 +1427,42 @@ class MainActivity : Activity() {
         }
     }
 
+    // Dim glass buttons for pure-black night screen: intentionally NO pressable() animation
     private fun nightButton(
         parent: LinearLayout,
         label: String,
-        fillColor: Int = Color.rgb(25, 34, 52),
+        fillColor: Int = Color.argb(0x18, 255, 255, 255),
+        strokeColor: Int = Color.argb(0x22, 255, 255, 255),
         callback: () -> Unit
     ) {
-        val b = text(label, 15f, Color.WHITE, true).apply {
+        val b = text(label, 15f, Color.rgb(236, 241, 250), true).apply {
             gravity = Gravity.CENTER
-            background = shape(fillColor, 16)
-            setPadding(dp(16), dp(17), dp(16), dp(17))
+            background = glass(
+                radiusDp = R_INNER,
+                fill = fillColor,
+                stroke = strokeColor,
+                sheen = false
+            )
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            elevation = 0f
             setOnClickListener { callback() }
         }
-        parent.addView(b, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+        parent.addView(b, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
     }
 
     private fun buttonIn(parent: LinearLayout, label: String, primary: Boolean, callback: () -> Unit) {
-        val b = text(label, 14f, if (primary) Color.WHITE else BLUE, true).apply {
+        val b = text(label, 14f, if (primary) Color.WHITE else p.blueText, true).apply {
             gravity = Gravity.CENTER
-            background = shape(if (primary) BLUE else PALE, 14)
-            setPadding(dp(15), dp(14), dp(15), dp(14))
+            background = if (primary) {
+                glass(radiusDp = R_PILL, fill = p.blue, stroke = p.blueRim, sheen = true)
+            } else {
+                glass(radiusDp = R_PILL, fill = p.blueGlow, stroke = p.blueRim, sheen = false)
+            }
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            elevation = 0f
             setOnClickListener { callback() }
         }
+        pressable(b)
         parent.addView(b, LinearLayout.LayoutParams(-1, -2))
     }
 
@@ -1180,10 +1518,10 @@ class MainActivity : Activity() {
         if (secretStore.isConfigured()) {
             val code = textInput("رمز فرد مورد اعتماد", password = true)
             showDialog(
-                AlertDialog.Builder(this)
+                dialogBuilder()
                     .setTitle("خروج اضطراری از Device Owner")
                     .setMessage("این اقدام بدون نیاز به فکتوری‌ریست، وضعیت Device Owner را مستقیماً لغو می‌کند. رمز فرد مورد اعتماد را وارد کن.")
-                    .setView(code)
+                    .setView(dialogInputWrap(code))
                     .setNegativeButton("انصراف", null)
                     .setPositiveButton("لغو Device Owner") { _, _ ->
                         val pw = code.text.toString().toCharArray()
@@ -1217,10 +1555,10 @@ class MainActivity : Activity() {
             // Fallback confirmation when Device Owner was provisioned before setting a trusted password
             val confirmInput = textInput("عبارت «خروج» را وارد کن")
             showDialog(
-                AlertDialog.Builder(this)
+                dialogBuilder()
                     .setTitle("خروج اضطراری از Device Owner")
                     .setMessage("هنوز رمز فرد مورد اعتماد تعریف نشده است. برای لغو مستقیم Device Owner بدون فکتوری‌ریست، عبارت «خروج» را بنویس.")
-                    .setView(confirmInput)
+                    .setView(dialogInputWrap(confirmInput))
                     .setNegativeButton("انصراف", null)
                     .setPositiveButton("لغو Device Owner") { _, _ ->
                         val typed = confirmInput.text.toString().trim()
@@ -1281,8 +1619,9 @@ class MainActivity : Activity() {
         )
     }
 
-    private fun textInput(hint: String, password: Boolean = false): EditText =
-        EditText(this).apply {
+    private fun textInput(hint: String, password: Boolean = false): EditText {
+        val dpPal = dialogPalette()
+        return EditText(this).apply {
             this.hint = hint
             inputType = if (password) {
                 InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
@@ -1290,7 +1629,27 @@ class MainActivity : Activity() {
                 InputType.TYPE_CLASS_TEXT
             }
             isSingleLine = true
+            setTextColor(dpPal.ink)
+            setHintTextColor(dpPal.muted)
+            textSize = 14f
+            typeface = regularTypeface
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            gravity = Gravity.CENTER_VERTICAL or Gravity.RIGHT
+            background = glass(
+                radiusDp = R_INNER,
+                fill = dpPal.glassInner,
+                stroke = dpPal.hairline,
+                sheen = false
+            )
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            elevation = 0f
         }
+    }
+
+    private fun dialogInputWrap(field: View): LinearLayout = vertical().apply {
+        setPadding(dp(20), dp(12), dp(20), dp(4))
+        addView(field, LinearLayout.LayoutParams(-1, -2))
+    }
 
     private fun <T> runPolicyTask(work: () -> T, onDone: (T) -> Unit) {
         if (busy) return
@@ -1314,10 +1673,10 @@ class MainActivity : Activity() {
         }
         val code = textInput("رمز فرد مورد اعتماد", password = true)
         showDialog(
-            AlertDialog.Builder(this)
+            dialogBuilder()
                 .setTitle("بررسی هشدار زمان")
                 .setMessage("اول مطمئن شو تاریخ و ساعت خودکار دستگاه صحیح است. این اقدام با رمز فرد مورد اعتماد انجام می‌شود.")
-                .setView(code)
+                .setView(dialogInputWrap(code))
                 .setNegativeButton("انصراف", null)
                 .setPositiveButton("تأیید") { _, _ ->
                     val pw = code.text.toString().toCharArray()
@@ -1355,10 +1714,10 @@ class MainActivity : Activity() {
         }
         val code = textInput("رمز ثابت فرد مورد اعتماد", password = true)
         showDialog(
-            AlertDialog.Builder(this)
+            dialogBuilder()
                 .setTitle("فعال‌سازی آزادی ۴۸ ساعته")
                 .setMessage("رمز را فقط یک بار برای این دوره می‌توان استفاده کرد. حذف برنامه آزاد نمی‌شود.")
-                .setView(code)
+                .setView(dialogInputWrap(code))
                 .setNegativeButton("انصراف", null)
                 .setPositiveButton("تأیید") { _, _ ->
                     val pwd = code.text.toString().toCharArray()
@@ -1394,10 +1753,10 @@ class MainActivity : Activity() {
         }
         val input = textInput("رمز ثابت (حداقل ۱۲ کاراکتر)", password = true)
         showDialog(
-            AlertDialog.Builder(this)
+            dialogBuilder()
                 .setTitle("تعریف رمز فرد مورد اعتماد")
                 .setMessage("رمز را با یک کانال امن به فرد مورد اعتماد بسپار. رمز خام ذخیره نمی‌شود.")
-                .setView(input)
+                .setView(dialogInputWrap(input))
                 .setNegativeButton("انصراف", null)
                 .setPositiveButton("ثبت") { _, _ ->
                     val data = input.text.toString().toCharArray()
@@ -1433,7 +1792,7 @@ class MainActivity : Activity() {
                 val labels = found.map { "${it.label} (${it.packageName})" }.toTypedArray()
                 val choices = BooleanArray(found.size) { found[it].packageName in selectedNow }
                 showDialog(
-                    AlertDialog.Builder(this)
+                    dialogBuilder()
                         .setTitle("برنامه‌های محدودشده در روز")
                         .setMultiChoiceItems(labels, choices) { _, index, checked ->
                             choices[index] = checked
@@ -1462,7 +1821,7 @@ class MainActivity : Activity() {
             return
         }
         showDialog(
-            AlertDialog.Builder(this)
+            dialogBuilder()
                 .setTitle("فیلتر سایت‌ها با Private DNS")
                 .setMessage("این گزینه از Cloudflare Families استفاده می‌کند، نه فهرست سفارشی سایت‌ها. ممکن است روی بعضی شبکه‌ها DNS کار نکند و اتصال اینترنت مختل شود. فیلتر کامل و غیرقابل دورزدن نیست.")
                 .setNegativeButton("انصراف", null)
@@ -1500,7 +1859,7 @@ class MainActivity : Activity() {
             return
         }
         showDialog(
-            AlertDialog.Builder(this)
+            dialogBuilder()
                 .setTitle("تأیید فعال‌سازی حالت سخت‌گیرانه")
                 .setMessage("فقط پس از گرفتن بکاپ، آزمایش تماس اضطراری و داشتن روش بازیابی مستقل ادامه بده. قفل خواب می‌تواند دسترسی را مختل کند؛ حذف کامل Device Owner ممکن است به راه‌اندازی مجدد دستگاه نیاز داشته باشد.")
                 .setNegativeButton("انصراف", null)
@@ -1526,7 +1885,7 @@ class MainActivity : Activity() {
             return
         }
         showDialog(
-            AlertDialog.Builder(this)
+            dialogBuilder()
                 .setTitle("خروج از مدیریت دستگاه و حذف برنامه")
                 .setMessage("این مسیر در Android 16 آزمایشی است. آزادکردن Device Owner ممکن است موفق نشود و سیاست‌هایی در سیستم باقی بمانند. در صورت شکست، از روش بازیابی دستگاه کمک بگیر.")
                 .setNegativeButton("انصراف", null)
@@ -1553,9 +1912,9 @@ class MainActivity : Activity() {
         val input = textInput("شماره تماس (یا خالی برای شماره‌گیر)")
         input.inputType = InputType.TYPE_CLASS_PHONE
         showDialog(
-            AlertDialog.Builder(this)
+            dialogBuilder()
                 .setTitle("تماس")
-                .setView(input)
+                .setView(dialogInputWrap(input))
                 .setNegativeButton("انصراف", null)
                 .setNeutralButton("شماره‌گیر سیستم") { _, _ ->
                     safeStart(Intent(Intent.ACTION_DIAL))
@@ -1574,9 +1933,8 @@ class MainActivity : Activity() {
     }
 
     private fun sms() {
-        val panel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(8), dp(18), dp(8))
+        val panel = vertical().apply {
+            setPadding(dp(20), dp(12), dp(20), dp(4))
         }
         val number = textInput("شماره گیرنده").apply {
             inputType = InputType.TYPE_CLASS_PHONE
@@ -1584,11 +1942,12 @@ class MainActivity : Activity() {
         val message = textInput("متن پیامک").apply {
             isSingleLine = false
             minLines = 3
+            gravity = Gravity.TOP or Gravity.RIGHT
         }
-        panel.addView(number)
-        panel.addView(message)
+        panel.addView(number, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
+        panel.addView(message, LinearLayout.LayoutParams(-1, -2))
         showDialog(
-            AlertDialog.Builder(this)
+            dialogBuilder()
                 .setTitle("ارسال پیامک")
                 .setView(panel)
                 .setNegativeButton("انصراف", null)
@@ -1645,14 +2004,79 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun dialogBuilder(): AlertDialog.Builder =
+        AlertDialog.Builder(this, dialogPalette().dialogThemeRes)
+
     private fun showDialog(builder: AlertDialog.Builder) {
         if (!isUiActive()) return
         activeDialog?.dismiss()
-        activeDialog = builder.create().also { it.show() }
+        val dialog = builder.create()
+        activeDialog = dialog
+        dialog.show()
+        styleDialog(dialog)
+    }
+
+    // Applies Liquid Glass inset background, conditional API 31+ window blur with opaque fallback, and button styling
+    private fun styleDialog(dialog: AlertDialog) {
+        val dpPal = dialogPalette()
+        val isNight = showingNightScreen == true
+        val win = dialog.window
+        if (win != null) {
+            win.decorView.layoutDirection = View.LAYOUT_DIRECTION_RTL
+            val supportsBlur = !isNight &&
+                Build.VERSION.SDK_INT >= 31 &&
+                windowManager.isCrossWindowBlurEnabled &&
+                !isLowRamDevice
+            val bgFill = if (supportsBlur) dpPal.dialogBlur else dpPal.dialogSolid
+            val glassBg = glass(
+                radiusDp = R_DIALOG,
+                fill = bgFill,
+                stroke = dpPal.hairline,
+                sheen = !isNight,
+                sheenColor = dpPal.sheen
+            )
+            win.setBackgroundDrawable(InsetDrawable(glassBg, dp(16)))
+            if (supportsBlur && Build.VERSION.SDK_INT >= 31) {
+                runCatching { win.setBackgroundBlurRadius(dp(28)) }
+            }
+        }
+
+        val titleId = resources.getIdentifier("alertTitle", "id", "android")
+        if (titleId != 0) {
+            dialog.findViewById<TextView>(titleId)?.apply {
+                setTextColor(dpPal.ink)
+                typeface = boldTypeface
+                layoutDirection = View.LAYOUT_DIRECTION_RTL
+            }
+        }
+        dialog.findViewById<TextView>(android.R.id.message)?.apply {
+            setTextColor(dpPal.muted)
+            typeface = regularTypeface
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+        }
+
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.apply {
+            setTextColor(dpPal.blueText)
+            typeface = boldTypeface
+            isAllCaps = false
+            if (!isNight) pressable(this)
+        }
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.apply {
+            setTextColor(dpPal.muted)
+            typeface = regularTypeface
+            isAllCaps = false
+            if (!isNight) pressable(this)
+        }
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.apply {
+            setTextColor(dpPal.blueText)
+            typeface = boldTypeface
+            isAllCaps = false
+            if (!isNight) pressable(this)
+        }
     }
 
     private fun alert(message: String) {
-        showDialog(AlertDialog.Builder(this).setMessage(message).setPositiveButton("باشه", null))
+        showDialog(dialogBuilder().setMessage(message).setPositiveButton("باشه", null))
     }
 
     companion object {
@@ -1667,16 +2091,15 @@ class MainActivity : Activity() {
         private const val NIGHT_MODE_TEST_OWNER = 2
         private const val NIGHT_MODE_TEST_SIMULATED = 3
 
-        private val INK = Color.rgb(25, 36, 56)
-        private val MUTED = Color.rgb(116, 129, 148)
-        private val BLUE = Color.rgb(61, 101, 237)
-        private val BG = Color.rgb(246, 248, 253)
-        private val PALE = Color.rgb(234, 240, 255)
-        private val LINE = Color.rgb(234, 238, 245)
-        private val GREEN = Color.rgb(22, 158, 119)
-        private val GREEN_BG = Color.rgb(230, 249, 241)
-        private val AMBER = Color.rgb(167, 106, 40)
-        private val AMBER_BG = Color.rgb(255, 244, 227)
+        private const val R_CARD = 28
+        private const val R_INNER = 18
+        private const val R_PILL = 24
+        private const val R_BAR = 32
+        private const val R_NAV_PILL = 24
+        private const val R_DIALOG = 32
+        private const val SHEEN_HEIGHT_DP = 40
+        private const val NAV_BAR_HEIGHT_DP = 64
+        private const val NAV_BAR_BOTTOM_MARGIN_DP = 12
 
         private val TIMESTAMP_FORMATTER: DateTimeFormatter =
             DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm", Locale.forLanguageTag("fa-IR"))
@@ -1686,4 +2109,185 @@ class MainActivity : Activity() {
             DateTimeFormatter.ofPattern("HH:mm", Locale.forLanguageTag("fa-IR"))
                 .withZone(PrayerClock.zone)
     }
+}
+
+/** Theme color tokens for Dark Liquid Glass (default) and classic Light palettes. */
+internal data class Palette(
+    val isDark: Boolean,
+    val bg: Int,
+    val bgTop: Int,
+    val bgBottom: Int,
+    val blobBlue: Int,
+    val blobIndigo: Int,
+    val ink: Int,
+    val muted: Int,
+    val blue: Int,
+    val blueText: Int,
+    val blueGlow: Int,
+    val blueRim: Int,
+    val pale: Int,
+    val line: Int,
+    val green: Int,
+    val greenBg: Int,
+    val amber: Int,
+    val amberBg: Int,
+    val warnFill: Int,
+    val warnTitle: Int,
+    val lockWarnFill: Int,
+    val glassFill: Int,
+    val glassInner: Int,
+    val glassBar: Int,
+    val hairline: Int,
+    val sheen: Int,
+    val dialogSolid: Int,
+    val dialogBlur: Int,
+    val disabled: Int,
+    val heroA: Int,
+    val heroB: Int,
+    val heroStateFill: Int,
+    val heroSub: Int,
+    val dialogThemeRes: Int
+) {
+    companion object {
+        val DarkPalette = Palette(
+            isDark = true,
+            bg = Color.rgb(8, 12, 22),
+            bgTop = Color.rgb(12, 18, 34),
+            bgBottom = Color.rgb(6, 9, 18),
+            blobBlue = Color.argb(0x30, 61, 101, 237),
+            blobIndigo = Color.argb(0x28, 88, 72, 214),
+            ink = Color.rgb(236, 241, 250),
+            muted = Color.rgb(143, 157, 177),
+            blue = Color.rgb(61, 101, 237),
+            blueText = Color.rgb(124, 155, 255),
+            blueGlow = Color.argb(0x38, 61, 101, 237),
+            blueRim = Color.argb(0x5C, 124, 155, 255),
+            pale = Color.argb(0x2E, 61, 101, 237),
+            line = Color.argb(0x1A, 255, 255, 255),
+            green = Color.rgb(52, 201, 152),
+            greenBg = Color.argb(0x2B, 52, 201, 152),
+            amber = Color.rgb(245, 181, 92),
+            amberBg = Color.argb(0x2E, 245, 181, 92),
+            warnFill = Color.argb(0x26, 245, 130, 80),
+            warnTitle = Color.rgb(255, 171, 122),
+            lockWarnFill = Color.argb(0x24, 245, 181, 92),
+            glassFill = Color.argb(0x1F, 255, 255, 255),
+            glassInner = Color.argb(0x14, 255, 255, 255),
+            glassBar = Color.argb(0xE0, 24, 31, 49),
+            hairline = Color.argb(0x2E, 255, 255, 255),
+            sheen = Color.argb(0x1F, 255, 255, 255),
+            dialogSolid = Color.rgb(20, 27, 44),
+            dialogBlur = Color.argb(0xD4, 20, 27, 44),
+            disabled = Color.argb(0x14, 255, 255, 255),
+            heroA = Color.argb(0x26, 255, 255, 255),
+            heroB = Color.argb(0x16, 130, 158, 255),
+            heroStateFill = Color.argb(0x24, 61, 101, 237),
+            heroSub = Color.rgb(184, 198, 224),
+            dialogThemeRes = android.R.style.Theme_Material_Dialog_Alert
+        )
+
+        // Preserves the exact prior light palette tokens with crisp frosted surfaces
+        val LightPalette = Palette(
+            isDark = false,
+            bg = Color.rgb(246, 248, 253),
+            bgTop = Color.rgb(246, 248, 253),
+            bgBottom = Color.rgb(238, 242, 252),
+            blobBlue = Color.argb(0x16, 61, 101, 237),
+            blobIndigo = Color.argb(0x12, 99, 102, 241),
+            ink = Color.rgb(25, 36, 56),
+            muted = Color.rgb(116, 129, 148),
+            blue = Color.rgb(61, 101, 237),
+            blueText = Color.rgb(61, 101, 237),
+            blueGlow = Color.rgb(234, 240, 255),
+            blueRim = Color.argb(0x3D, 61, 101, 237),
+            pale = Color.rgb(234, 240, 255),
+            line = Color.rgb(234, 238, 245),
+            green = Color.rgb(22, 158, 119),
+            greenBg = Color.rgb(230, 249, 241),
+            amber = Color.rgb(167, 106, 40),
+            amberBg = Color.rgb(255, 244, 227),
+            warnFill = Color.rgb(255, 241, 233),
+            warnTitle = Color.rgb(164, 76, 30),
+            lockWarnFill = Color.rgb(255, 247, 234),
+            glassFill = Color.argb(0xE0, 255, 255, 255),
+            glassInner = Color.argb(0xB8, 241, 245, 252),
+            glassBar = Color.argb(0xEB, 255, 255, 255),
+            hairline = Color.argb(0x1E, 25, 36, 56),
+            sheen = Color.argb(0x55, 255, 255, 255),
+            dialogSolid = Color.WHITE,
+            dialogBlur = Color.argb(0xDC, 255, 255, 255),
+            disabled = Color.rgb(246, 248, 253),
+            heroA = Color.argb(0xEB, 255, 255, 255),
+            heroB = Color.argb(0xD4, 234, 240, 255),
+            heroStateFill = Color.rgb(234, 240, 255),
+            heroSub = Color.rgb(116, 129, 148),
+            dialogThemeRes = android.R.style.Theme_Material_Light_Dialog_Alert
+        )
+
+        var current: Palette = DarkPalette
+    }
+}
+
+/**
+ * Responsive window backdrop rendering vertical gradient plus two radial color glows
+ * sized dynamically in onBoundsChange so rotation and aspect changes stay proportional.
+ */
+private class AppBackdropDrawable(private val palette: Palette) : Drawable() {
+    private val basePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val topLeftPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val bottomRightPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    override fun onBoundsChange(bounds: Rect) {
+        super.onBoundsChange(bounds)
+        val w = bounds.width().toFloat().coerceAtLeast(1f)
+        val h = bounds.height().toFloat().coerceAtLeast(1f)
+        val maxDim = maxOf(w, h)
+
+        basePaint.shader = LinearGradient(
+            0f, 0f, 0f, h,
+            palette.bgTop,
+            palette.bgBottom,
+            Shader.TileMode.CLAMP
+        )
+        topLeftPaint.shader = RadialGradient(
+            w * 0.16f,
+            h * 0.12f,
+            maxDim * 0.58f,
+            palette.blobBlue,
+            palette.blobBlue and 0x00FFFFFF,
+            Shader.TileMode.CLAMP
+        )
+        bottomRightPaint.shader = RadialGradient(
+            w * 0.86f,
+            h * 0.82f,
+            maxDim * 0.62f,
+            palette.blobIndigo,
+            palette.blobIndigo and 0x00FFFFFF,
+            Shader.TileMode.CLAMP
+        )
+    }
+
+    override fun draw(canvas: Canvas) {
+        val b = bounds
+        canvas.drawRect(b, basePaint)
+        canvas.drawRect(b, topLeftPaint)
+        canvas.drawRect(b, bottomRightPaint)
+    }
+
+    override fun setAlpha(alpha: Int) {
+        basePaint.alpha = alpha
+        topLeftPaint.alpha = alpha
+        bottomRightPaint.alpha = alpha
+        invalidateSelf()
+    }
+
+    override fun setColorFilter(colorFilter: ColorFilter?) {
+        basePaint.colorFilter = colorFilter
+        topLeftPaint.colorFilter = colorFilter
+        bottomRightPaint.colorFilter = colorFilter
+        invalidateSelf()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity(): Int = PixelFormat.OPAQUE
 }
