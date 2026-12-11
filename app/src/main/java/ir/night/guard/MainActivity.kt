@@ -2130,7 +2130,7 @@ class MainActivity : Activity() {
         // L4: intercept back press during an active focus session so the night/focus screen is not dismissed.
         val activeSession = runCatching { controller.isKioskActive(controller.snapshot(persistClock = false)) }.getOrDefault(false)
         if (activeSession) {
-            Toast.makeText(this, "در طول جلسه تمرکز امکان خروج با دکمه بازگشت وجود ندارد")
+            Toast.makeText(this, "در طول جلسه تمرکز امکان خروج با دکمه بازگشت وجود ندارد", Toast.LENGTH_SHORT).show()
             return
         }
         @Suppress("DEPRECATION")
@@ -2171,7 +2171,7 @@ class MainActivity : Activity() {
 
     private fun <T> runPolicyTask(work: () -> T, onDone: (T) -> Unit) {
         if (busy) {
-            Toast.makeText(this, "عملیات قبلی هنوز در حال انجام است؛ لحظه‌ای صبر کن.")
+            Toast.makeText(this, "عملیات قبلی هنوز در حال انجام است؛ لحظه‌ای صبر کن.", Toast.LENGTH_SHORT).show()
             return
         }
         busy = true

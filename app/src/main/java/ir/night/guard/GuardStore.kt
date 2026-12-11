@@ -353,6 +353,7 @@ class GuardStore(context: Context) {
 
         private const val KEY_ARMED = "armed"
         private const val KEY_EVER_USED = "ever_used"
+        private const val KEY_GRACE_END = "grace_end_sec"
         private const val KEY_EARLIEST_REUSE = "earliest_reuse"
         private const val KEY_SELECTED = "selected"
         private const val KEY_PRAYER_DAY = "prayer_day"

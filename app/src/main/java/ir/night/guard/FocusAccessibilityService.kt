@@ -83,7 +83,7 @@ class FocusAccessibilityService : AccessibilityService() {
         }
     }
 
-    private val lockRetryTick = Runnable {
+    private val lockRetryTick: Runnable = Runnable {
         try {
             if (GuardRuntime.focusService !== this) return@Runnable
             val locked = getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != false
