@@ -1,9 +1,13 @@
 package ir.night.guard
 
+import android.app.ActivityManager
+import android.app.ApplicationExitInfo
 import android.content.Context
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.UserManager
+import android.util.Log
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -12,15 +16,20 @@ import java.util.concurrent.Executors
  * Avoids unbounded raw threads and guarantees main-thread responsiveness.
  */
 object GuardRuntime {
+    private const val TAG = "GuardPolicy"
+
     @Volatile
     private var coordinatorInstance: PolicyCoordinator? = null
 
     @Volatile
     var focusService: FocusAccessibilityService? = null
 
+    @Volatile
+    private var exitLogged: Boolean = false
+
     val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
 
-    /** Serializes all DPM, SharedPreferences, PackageManager, and PBKDF2 work off the UI thread. */
+    /** Serializes SharedPreferences, PackageManager, and PBKDF2 work off the UI thread. */
     val policyExecutor: ExecutorService by lazy {
         Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "guard-policy").apply { isDaemon = true }
@@ -45,5 +54,62 @@ object GuardRuntime {
     fun isUserUnlocked(context: Context): Boolean {
         val userManager = context.getSystemService(UserManager::class.java)
         return userManager?.isUserUnlocked == true
+    }
+
+    /** Execute a policy task on policyExecutor, catching and persisting any Throwable. */
+    fun runPolicySafe(context: Context, tag: String, block: () -> Unit) {
+        val appContext = context.applicationContext
+        policyExecutor.execute {
+            try {
+                block()
+            } catch (t: Throwable) {
+                Log.e(TAG, "Policy task failed ($tag)", t)
+                runCatching { GuardStore(appContext).recordError("exec:$tag", t) }
+            }
+        }
+    }
+
+    /**
+     * Phase 0 diagnostics: log recent process exit reasons (API 30+) to distinguish
+     * REASON_CRASH vs SIGKILL/LMK vs force-stop/user-requested on HyperOS.
+     */
+    fun logLastProcessExit(context: Context) {
+        if (exitLogged || Build.VERSION.SDK_INT < 30) return
+        exitLogged = true
+        try {
+            val am = context.getSystemService(ActivityManager::class.java) ?: return
+            val reasons = am.getHistoricalProcessExitReasons(context.packageName, 0, 3)
+            if (reasons.isEmpty()) {
+                Log.i(TAG, "ProcessExitInfo: no historical exits recorded")
+                return
+            }
+            for (info in reasons) {
+                Log.i(
+                    TAG,
+                    "ProcessExitInfo: reason=${exitReasonName(info.reason)}(${info.reason}) " +
+                        "status=${info.status} importance=${info.importance}" +
+                        "ts=${info.timestamp} desc=${info.description}"
+                )
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Unable to read ProcessExitInfo", t)
+        }
+    }
+
+    private fun exitReasonName(reason: Int): String = when (reason) {
+        ApplicationExitInfo.REASON_EXIT_SELF -> "EXIT_SELF"
+        ApplicationExitInfo.REASON_SIGNALED -> "SIGNALED"
+        ApplicationExitInfo.REASON_LOW_MEMORY -> "LOW_MEMORY"
+        ApplicationExitInfo.REASON_CRASH -> "CRASH"
+        ApplicationExitInfo.REASON_CRASH_NATIVE -> "CRASH_NATIVE"
+        ApplicationExitInfo.REASON_ANR -> "ANR"
+        ApplicationExitInfo.REASON_INITIALIZATION_FAILURE -> "INIT_FAILURE"
+        ApplicationExitInfo.REASON_PERMISSION_CHANGE -> "PERMISSION_CHANGE"
+        ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "EXCESSIVE_RESOURCE"
+        ApplicationExitInfo.REASON_USER_REQUESTED -> "USER_REQUESTED"
+        ApplicationExitInfo.REASON_USER_STOPPED -> "USER_STOPPED"
+        ApplicationExitInfo.REASON_DEPENDENCY_DIED -> "DEPENDENCY_DIED"
+        ApplicationExitInfo.REASON_OTHER -> "OTHER"
+        else -> "UNKNOWN"
     }
 }

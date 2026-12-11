@@ -37,14 +37,16 @@ object NativePolicy {
             nowSeconds >= noonSeconds - PRAYER_WINDOW_HALF_SECONDS &&
             nowSeconds < noonSeconds + PRAYER_WINDOW_HALF_SECONDS
         val isGrace = !clockSuspect && graceEndSeconds > nowSeconds
-        val isTestLock = testLockEndSeconds > nowSeconds
+        // C1 / M4 fail-closed: while clockSuspect, an active test lock does not lift.
+        val isTestLock = testLockEndSeconds > nowSeconds || (clockSuspect && testLockEndSeconds > 0L)
 
         var flags = 0
         if (isNight) flags = flags or NIGHT
         if (isPrayerWindow) flags = flags or PRAYER_WINDOW
         if (isGrace) flags = flags or GRACE_ACTIVE
         if (!isGrace) flags = flags or BLOCK_SELECTED
-        if (isNight && !isGrace) flags = flags or NIGHT_KIOSK
+        // C1 fail-closed: while clockSuspect, NIGHT_KIOSK stays set (PolicyCoordinator gates on store.armed).
+        if ((isNight && !isGrace) || clockSuspect) flags = flags or NIGHT_KIOSK
         if (isPrayerWindow && !isNight && !clockSuspect) flags = flags or SETTINGS_ALLOWED
         if (isTestLock) flags = flags or TEST_LOCK
         return flags
@@ -79,7 +81,9 @@ object NativePolicy {
     ): Boolean {
         if (clockSuspect) return false
         if (previousGraceEndSeconds > nowSeconds) return false
+        // H3: noon-gate grace redemption for ALL uses, including the first.
+        if (flags and SETTINGS_ALLOWED == 0) return false
         if (!everUsed) return true
-        return nowSeconds >= earliestReuseSeconds && flags and SETTINGS_ALLOWED != 0
+        return nowSeconds >= earliestReuseSeconds
     }
 }

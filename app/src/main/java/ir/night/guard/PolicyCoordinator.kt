@@ -13,6 +13,7 @@ import android.provider.AlarmClock
 import android.provider.Telephony
 import android.telecom.TelecomManager
 import android.util.Log
+import java.time.Instant
 import java.time.ZonedDateTime
 
 private const val TAG = "GuardPolicy"
@@ -36,12 +37,13 @@ data class AppEntry(
 class PolicyCoordinator(context: Context) {
     private val appContext = context.applicationContext
     val store = GuardStore(appContext)
+
     fun snapshot(persistClock: Boolean = false): GuardSnapshot {
         val nowMillis = System.currentTimeMillis()
-        val tehran = java.time.Instant.ofEpochMilli(nowMillis).atZone(PrayerClock.zone)
+        val tehran = Instant.ofEpochMilli(nowMillis).atZone(PrayerClock.zone)
         val now = nowMillis / 1000L
         val noon = PrayerClock.noonEpochSeconds(store, tehran.toLocalDate(), persistEstimate = persistClock)
-        val suspect = store.clockSuspect(persistCheckpoint = persistClock)
+        val suspect = store.clockSuspect(nowMillis = nowMillis, persistCheckpoint = persistClock)
         val minute = tehran.hour * 60 + tehran.minute
         val testEnd = store.sessionEndSeconds(nowMillis, persist = persistClock)
         val flags = NativePolicy.evaluate(now, noon, minute, store.graceEndSeconds, suspect, testEnd)
@@ -121,7 +123,7 @@ class PolicyCoordinator(context: Context) {
             s.clockSuspect
         )
         if (!allowed) {
-            return "امکان استفاده مجدد از رمز فقط در پنجره ظهر بعد از پایان ۴۸ ساعت وجود دارد."
+            return "فعال‌سازی آزادی ۴۸ ساعته فقط در پنجره ظهر (و برای استفادهٔ مجدد پس از پایان ۴۸ ساعت) مجاز است."
         }
         val secret = SecretStore(appContext)
         if (secret.isLockedOut()) {
@@ -137,12 +139,30 @@ class PolicyCoordinator(context: Context) {
 
     @Synchronized
     fun reconcile(reason: String, forceApply: Boolean = false): GuardSnapshot {
+        GuardRuntime.logLastProcessExit(appContext)
         var snapshot = snapshot(persistClock = true)
-        if (snapshot.testLockEndSeconds > 0L && snapshot.nowSeconds >= snapshot.testLockEndSeconds) {
+        // M2: auto-clear clockSuspect during verified online noon if clock stayed monotonic.
+        if (snapshot.clockSuspect && store.maybeClearClockAlertAfterVerifiedNoon()) {
+            snapshot = snapshot(persistClock = false)
+        }
+        // C1 / M4: never auto-clear an active test lock while clockSuspect is true.
+        if (!snapshot.clockSuspect && snapshot.testLockEndSeconds > 0L && snapshot.nowSeconds >= snapshot.testLockEndSeconds) {
             store.clearTestLock()
             snapshot = snapshot(persistClock = false)
         }
+        val kioskActive = isKioskActive(snapshot)
+        Log.i(
+            TAG,
+            "reconcile($reason, forceApply=$forceApply): armed=${store.armed} strict=${store.strictMode} " +
+                "kiosk=$kioskActive night=${snapshot.has(NativePolicy.NIGHT_KIOSK)} " +
+                "test=${snapshot.has(NativePolicy.TEST_LOCK)} grace=${snapshot.has(NativePolicy.GRACE_ACTIVE)} " +
+                "suspect=${snapshot.clockSuspect} focusAlive=${GuardRuntime.focusService != null}"
+        )
         PolicyScheduler.scheduleNext(appContext, snapshot, store, forceReschedule = forceApply)
+        runCatching { GuardHeartbeat.sync(appContext, snapshot, store, kioskActive) }
+            .onFailure { Log.w(TAG, "Heartbeat sync failed during $reason", it) }
+        runCatching { FocusForegroundService.sync(appContext, snapshot, store, kioskActive) }
+            .onFailure { Log.w(TAG, "Foreground/status notification sync failed during $reason", it) }
         runCatching { MessageQuietMode.reconcile(appContext, store, isStrictFocus(snapshot)) }
             .onFailure { Log.w(TAG, "Notification policy unavailable during $reason", it) }
         val startingSession = reason == "test-start" || reason == "manual-arm"
@@ -184,6 +204,8 @@ class PolicyCoordinator(context: Context) {
         packages.add("android")
         packages.add("com.android.systemui")
         packages.add(appContext.packageName)
+        // Explicit safety-hatch decision: Settings remains exempt so the user can always reach
+        // system settings; clock-tamper handling is therefore fail-closed in GuardStore/NativePolicy.
         resolveDefaultActivity(pm, Intent(android.provider.Settings.ACTION_SETTINGS))
             ?.activityInfo?.packageName?.let(packages::add)
         return packages
@@ -203,6 +225,7 @@ class PolicyCoordinator(context: Context) {
             .sortedBy { it.label.lowercase() }
     }
 
+    // H2: include launchable system apps (e.g., Chrome, YouTube) while excluding self and safeCommunicationPackages.
     private fun queryUserLauncherApps(pm: PackageManager): List<ApplicationInfo> {
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val activities: List<ResolveInfo> = if (Build.VERSION.SDK_INT >= 33) {
@@ -213,10 +236,7 @@ class PolicyCoordinator(context: Context) {
         }
         return activities
             .map { it.activityInfo.applicationInfo }
-            .filter {
-                it.packageName != appContext.packageName &&
-                    it.flags and ApplicationInfo.FLAG_SYSTEM == 0
-            }
+            .filter { it.packageName != appContext.packageName }
             .distinctBy { it.packageName }
     }
 
@@ -231,12 +251,13 @@ class PolicyCoordinator(context: Context) {
             pm.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
         }
     }
-
 }
 
 object PolicyScheduler {
     const val ACTION = "ir.night.guard.POLICY_ALARM"
     private const val REQUEST_CODE = 1001
+    private const val REQUEST_CODE_SHOW = 1002
+    private const val FALLBACK_DELAY_MS = 60_000L
 
     @Volatile
     private var lastScheduledTriggerMs: Long = 0L
@@ -249,14 +270,45 @@ object PolicyScheduler {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+    private fun showIntent(context: Context): PendingIntent =
+        PendingIntent.getActivity(
+            context.applicationContext,
+            REQUEST_CODE_SHOW,
+            Intent(context.applicationContext, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+    /** Ground-truth check against AlarmManager/PendingIntent table (not just in-memory cache). */
+    fun hasPendingAlarm(context: Context): Boolean =
+        PendingIntent.getBroadcast(
+            context.applicationContext,
+            REQUEST_CODE,
+            Intent(context.applicationContext, BootAndAlarmReceiver::class.java).setAction(ACTION),
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        ) != null
+
     fun cancel(context: Context) {
         val alarm = context.getSystemService(AlarmManager::class.java) ?: return
         alarm.cancel(alarmIntent(context))
         lastScheduledTriggerMs = 0L
+        Log.d(TAG, "Policy alarm cancelled")
+    }
+
+    /** Short fallback alarm armed in finally blocks if reconcile() throws before scheduling. */
+    fun scheduleFallback(context: Context, delayMs: Long = FALLBACK_DELAY_MS) {
+        val alarm = context.getSystemService(AlarmManager::class.java) ?: return
+        val triggerMs = System.currentTimeMillis() + delayMs
+        val pending = alarmIntent(context)
+        runCatching {
+            alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMs, pending)
+            lastScheduledTriggerMs = triggerMs
+            Log.w(TAG, "Scheduled fallback policy alarm in ${delayMs / 1000L}s")
+        }.onFailure { Log.e(TAG, "Failed to schedule fallback alarm", it) }
     }
 
     /**
-     * Schedule only the next actual policy-changing boundary to minimize CPU wakeups:
+     * Schedule the next policy-changing boundary strictly after now:
      * - While test lock is active: include testLockEndSeconds.
      * - While armed + grace active: include graceEndSeconds.
      * - While armed (no grace): include next 23:00 (sleep lock start) or 05:00 (sleep lock end).
@@ -273,28 +325,38 @@ object PolicyScheduler {
             return
         }
         val alarm = context.getSystemService(AlarmManager::class.java) ?: return
-        if (!forceReschedule && lastScheduledTriggerMs == next) return
+        val nowMs = System.currentTimeMillis()
+        // Never trust lastScheduledTriggerMs if forceReschedule is true, trigger is past, or PendingIntent is absent.
+        if (!forceReschedule &&
+            lastScheduledTriggerMs == next &&
+            lastScheduledTriggerMs > nowMs &&
+            hasPendingAlarm(context)
+        ) {
+            return
+        }
+        val triggerMs = maxOf(next, nowMs + 1_000L)
         val pending = alarmIntent(context)
         try {
             if (Build.VERSION.SDK_INT < 31 || alarm.canScheduleExactAlarms()) {
-                alarm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, pending)
+                alarm.setAlarmClock(AlarmManager.AlarmClockInfo(triggerMs, showIntent(context)), pending)
+                Log.i(TAG, "Scheduled boundary via setAlarmClock at $triggerMs (in ${(triggerMs - nowMs) / 1000L}s)")
             } else {
-                Log.w(TAG, "Exact alarm permission absent; boundary can be late")
-                alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, pending)
+                Log.w(TAG, "Exact alarm permission absent; boundary falling back to setAndAllowWhileIdle at $triggerMs")
+                alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMs, pending)
             }
-            lastScheduledTriggerMs = next
+            lastScheduledTriggerMs = triggerMs
         } catch (e: SecurityException) {
-            Log.w(TAG, "Could not schedule exact alarm", e)
-            alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, pending)
-            lastScheduledTriggerMs = next
+            Log.w(TAG, "Could not schedule alarm clock; falling back to setAndAllowWhileIdle", e)
+            alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMs, pending)
+            lastScheduledTriggerMs = triggerMs
         }
     }
 
     fun nextBoundaryMillis(s: GuardSnapshot, store: GuardStore): Long? {
-        val nowMs = System.currentTimeMillis()
-        val now = java.time.Instant.ofEpochSecond(s.nowSeconds).atZone(PrayerClock.zone)
+        val nowMs = maxOf(System.currentTimeMillis(), s.nowSeconds * 1000L)
+        val now = Instant.ofEpochMilli(nowMs).atZone(PrayerClock.zone)
         val candidates = ArrayList<Long>(3)
-        if (s.has(NativePolicy.TEST_LOCK)) {
+        if (s.has(NativePolicy.TEST_LOCK) && !s.clockSuspect) {
             candidates.add(NativePolicy.expiryAlarmMillis(s.testLockEndSeconds, nowMs))
         }
         if (store.armed) {

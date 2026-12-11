@@ -12,6 +12,7 @@ import android.app.AlertDialog
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.role.RoleManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -51,6 +52,7 @@ import android.view.animation.PathInterpolator
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Toast
 import android.widget.TextView
 import java.time.Duration
 import java.time.Instant
@@ -335,16 +337,10 @@ class MainActivity : Activity() {
         }
     }
 
-    // Registers the notification channel before any runtime permission request or notification post
+    // Registers both status and heartbeat-alert channels before any runtime permission request or notification post
     private fun createNotificationChannel() {
-        val channel = NotificationChannel(
-            NOTIFICATION_CHANNEL_ID,
-            getString(R.string.guard_status_channel, getString(R.string.app_name)),
-            NotificationManager.IMPORTANCE_LOW
-        ).apply {
-            description = "اعلان فعال بودن قفل شبانه و وضعیت سرویس پس‌زمینه"
-        }
-        getSystemService(NotificationManager::class.java)?.createNotificationChannel(channel)
+        FocusForegroundService.ensureStatusChannel(this)
+        GuardHeartbeat.ensureAlertChannel(this)
     }
 
     private fun isNotificationPermissionGranted(): Boolean =
@@ -1713,7 +1709,9 @@ class MainActivity : Activity() {
             else if (controller.store.strictMode) "در طول جلسه، نمایشگر پس از باز شدن قفل دوباره قفل می‌شود."
             else "تا پایان جلسه، صفحهٔ تمرکز روی برنامه‌های دیگر برمی‌گردد."
         val exitHint = if (controller.store.strictMode || controller.store.armed) {
-            if (GuardRuntime.isUserUnlocked(this) && SecretStore(this).isConfigured())
+            val secretReady = GuardRuntime.isUserUnlocked(this) &&
+                runCatching { SecretStore(this).isConfigured() }.getOrDefault(false)
+            if (secretReady)
                 "پایان زودهنگام به رمز فرد مورد اعتماد نیاز دارد."
             else "این جلسه تا پایان تایمر ادامه دارد."
         } else ""
@@ -2018,9 +2016,88 @@ class MainActivity : Activity() {
     }
 
     private fun batterySettings() {
-        runCatching {
-            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-        }.onFailure { appInfo() }
+        val pm = getSystemService(PowerManager::class.java)
+        val ignoringBattery = pm?.isIgnoringBatteryOptimizations(packageName) == true
+        val alarm = getSystemService(AlarmManager::class.java)
+        val exactAlarmMissing = Build.VERSION.SDK_INT >= 31 && alarm?.canScheduleExactAlarms() == false
+        val isXiaomi = Build.MANUFACTURER.equals("Xiaomi", ignoreCase = true) ||
+            Build.BRAND.equals("POCO", ignoreCase = true) ||
+            Build.BRAND.equals("Redmi", ignoreCase = true)
+        if (!ignoringBattery) {
+            val openedDirect = runCatching {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        Uri.parse("package:$packageName")
+                    )
+                )
+                true
+            }.getOrDefault(false)
+            if (openedDirect && !isXiaomi && !exactAlarmMissing) return
+        }
+        val steps = ArrayList<String>()
+        if (!ignoringBattery) {
+            steps.add("۱. بهینه‌سازی باتری اندروید را برای هایپر فوکوس غیرفعال کن.")
+        }
+        if (exactAlarmMissing) {
+            steps.add("• اجازه «زنگ‌ها و یادآورها» (Alarms & reminders) را فعال کن تا قفل دقیق باشد.")
+        }
+        if (isXiaomi) {
+            steps.add("• در HyperOS/POCO: «شروع خودکار» (Autostart) را روشن کن.")
+            steps.add("• در «اطلاعات برنامه‌ها»، صرفه‌جویی باتری را روی «بدون محدودیت» (No restrictions) انتخاب کن.")
+            steps.add("• در صفحه برنامه‌های اخیر، کارت هایپر فوکوس را نگه دار و آیکون قفل را بزن.")
+            steps.add("• گزینه «توقف فعالیت برنامه در صورت استفاده نشدن» (Pause app activity if unused) را خاموش کن.")
+        } else if (steps.isEmpty()) {
+            steps.add("• بهینه‌سازی باتری برای هایپر فوکوس غیرفعال است. در صورت نیاز، می‌توانی تنظیمات برنامه را بررسی کنی.")
+        }
+        val builder = dialogBuilder()
+            .setTitle("تنظیمات پایداری و باتری")
+            .setMessage(steps.joinToString("\n\n"))
+            .setNegativeButton("بستن", null)
+            .setPositiveButton(if (isXiaomi) "باز کردن Autostart" else "اطلاعات برنامه") { _, _ ->
+                if (isXiaomi) openHyperOsAutostart() else appInfo()
+            }
+        if (exactAlarmMissing && Build.VERSION.SDK_INT >= 31) {
+            builder.setNeutralButton("اجازه زنگ دقیق") { _, _ ->
+                runCatching {
+                    startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$packageName")))
+                }.onFailure { appInfo() }
+            }
+        } else if (isXiaomi) {
+            builder.setNeutralButton("صرفه‌جویی باتری") { _, _ ->
+                openHyperOsBatterySaver()
+            }
+        }
+        showDialog(builder)
+    }
+
+    private fun openHyperOsAutostart() {
+        val candidates = listOf(
+            Intent().setComponent(
+                ComponentName(
+                    "com.miui.securitycenter",
+                    "com.miui.permcenter.autostart.AutoStartManagementActivity"
+                )
+            ),
+            Intent("miui.intent.action.OP_AUTO_START").addCategory(Intent.CATEGORY_DEFAULT)
+        )
+        for (intent in candidates) {
+            val started = runCatching { startActivity(intent); true }.getOrDefault(false)
+            if (started) return
+        }
+        appInfo()
+    }
+
+    private fun openHyperOsBatterySaver() {
+        val intent = Intent().setComponent(
+            ComponentName(
+                "com.miui.powerkeeper",
+                "com.miui.powerkeeper.ui.HiddenAppsConfigActivity"
+            )
+        ).putExtra("package_name", packageName)
+            .putExtra("package_label", getString(R.string.app_name))
+        val started = runCatching { startActivity(intent); true }.getOrDefault(false)
+        if (!started) appInfo()
     }
 
     private fun appInfo() {
@@ -2030,6 +2107,34 @@ class MainActivity : Activity() {
                 Uri.parse("package:$packageName")
             )
         )
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        // M3: after ROLE_CALL_SCREENING is granted, refresh UI and continue the enable flow.
+        if (requestCode == REQ_CALL_ROLE) {
+            val roles = getSystemService(RoleManager::class.java)
+            if (roles?.isRoleHeld(RoleManager.ROLE_CALL_SCREENING) == true) {
+                render()
+                if (!controller.store.rejectCalls && controller.canEdit()) {
+                    toggleCallScreening()
+                }
+            }
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        // L4: intercept back press during an active focus session so the night/focus screen is not dismissed.
+        val activeSession = runCatching { controller.isKioskActive(controller.snapshot(persistClock = false)) }.getOrDefault(false)
+        if (activeSession) {
+            Toast.makeText(this, "در طول جلسه تمرکز امکان خروج با دکمه بازگشت وجود ندارد")
+            return
+        }
+        @Suppress("DEPRECATION")
+        super.onBackPressed()
     }
 
     private fun textInput(hint: String, password: Boolean = false): EditText {
@@ -2065,7 +2170,10 @@ class MainActivity : Activity() {
     }
 
     private fun <T> runPolicyTask(work: () -> T, onDone: (T) -> Unit) {
-        if (busy) return
+        if (busy) {
+            Toast.makeText(this, "عملیات قبلی هنوز در حال انجام است؛ لحظه‌ای صبر کن.")
+            return
+        }
         busy = true
         GuardRuntime.policyExecutor.execute {
             val outcome = runCatching(work)
@@ -2134,7 +2242,7 @@ class MainActivity : Activity() {
         showDialog(
             dialogBuilder()
                 .setTitle("فعال‌سازی آزادی ۴۸ ساعته")
-                .setMessage("رمز را فقط یک بار برای این دوره می‌توان استفاده کرد. حذف برنامه آزاد نمی‌شود.")
+                .setMessage("فعالسازی آزادی ۴۸ ساعته فقط در پنجره ظهر مجاز است و برای این دوره یک بار قابل استفاده است. توجه: هایپر فوکوس از Device Owner استفاده نمی‌کند، بنابراین حذف برنامه از تنظیمات اندروید محافظت را برمی‌دارد.")
                 .setView(dialogInputWrap(code))
                 .setNegativeButton("انصراف", null)
                 .setPositiveButton("تأیید") { _, _ ->
@@ -2221,7 +2329,7 @@ class MainActivity : Activity() {
             work = { controller.listUserLaunchableApps() },
             onDone = { found ->
                 if (found.isEmpty()) {
-                    alert("برنامه شخص ثالثی پیدا نشد.")
+                    alert("برنامه قابل انتخابی پیدا نشد.")
                     return@runPolicyTask
                 }
                 val selectedNow = controller.store.selectedPackages
