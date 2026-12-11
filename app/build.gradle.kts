@@ -13,8 +13,8 @@ android {
         applicationId = "io.github.justinstar_py.focus"
         minSdk = 29
         targetSdk = 36
-        versionCode = 13
-        versionName = "0.3.3-beta"
+        versionCode = 14
+        versionName = "0.3.4-beta"
     }
 
     androidResources {

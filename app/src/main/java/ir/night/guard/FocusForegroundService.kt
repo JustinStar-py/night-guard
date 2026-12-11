@@ -99,7 +99,7 @@ class FocusForegroundService : Service() {
                 else -> "قفل شبانه (۲۳ تا ۰۵) و برنامه‌های منتخب فعال است."
             }
             return Notification.Builder(context, CHANNEL_ID)
-                .setSmallIcon(R.mipmap.ic_launcher)
+                .setSmallIcon(R.drawable.ic_stat_moon)
                 .setContentTitle(title)
                 .setContentText(text)
                 .setOngoing(true)
