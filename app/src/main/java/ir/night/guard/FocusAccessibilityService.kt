@@ -340,6 +340,10 @@ class FocusAccessibilityService : AccessibilityService() {
             val now = SystemClock.elapsedRealtime()
             val decidingPkg = resolveDecidingPackage(strictSession, afterWake)
             val selectedBlocked = decidingPkg in snapshot.blockedPackages
+            // Brief §10: while sensitive protection is on, Settings / Play Store /
+            // installers are blocked even though Settings sits in the exemption cache.
+            val sensitiveBlocked = snapshot.sensitiveProtectionActive &&
+                decidingPkg in PlanEngine.SENSITIVE_BLOCKED_PACKAGES
             val locked = getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != false
             val interactive = getSystemService(PowerManager::class.java)?.isInteractive == true
             val callActive = isTelephonyCallActive()
@@ -359,7 +363,7 @@ class FocusAccessibilityService : AccessibilityService() {
             // Refresh exemption cache off-thread so the unlock hot path does zero PackageManager IPC.
             refreshExemptionsAsync(force = false)
 
-            val exempt = isExemptWindow(
+            val exempt = !sensitiveBlocked && isExemptWindow(
                 decidingPackage = decidingPkg,
                 strictSession = strictSession
             )
@@ -367,6 +371,7 @@ class FocusAccessibilityService : AccessibilityService() {
             Log.d(
                 TAG,
                 "refresh: display=$display session=$session strict=$strictSession selectedBlocked=$selectedBlocked " +
+                    "sensitiveBlocked=$sensitiveBlocked sensitive=${snapshot.sensitiveProtectionActive} " +
                     "exempt=$exempt deciding=$decidingPkg fg=$foregroundPackage lastReal=$lastRealAppPackage " +
                     "afterWake=$afterWake wakePending=$wakeRelockPending trigger=$wakeTriggerSource"
             )

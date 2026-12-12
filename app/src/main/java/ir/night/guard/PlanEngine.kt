@@ -60,6 +60,9 @@ data class ProtectionSnapshot(
     val phoneLockActive = timerActive || activePlans.any { it.type == PlanType.PHONE_LOCK }
     val strictPhoneLockActive = timerActive || activePlans.any { it.type == PlanType.PHONE_LOCK && it.strict }
     val strictFocusActive = timerActive || activePlans.any { it.strict }
+    /** Brief §10: a strict plan is active, the one-shot timer runs, or global lock hours
+        are on. Lock hours already follow the master switch (see PlanEngine.evaluate). */
+    val sensitiveProtectionActive = strictFocusActive || lockHoursActive
     val blockedPackages = activePlans.flatMap { it.packages }.toSet()
     fun canEditPlan(id: String) = !timerActive && when (planStates[id]) {
         PlanState.ACTIVE, PlanState.GUARD -> false
@@ -67,6 +70,9 @@ data class ProtectionSnapshot(
     }
 
     fun display(pkg: String?, exempt: Boolean) = when {
+        // Sensitive packages are never exempt while sensitive protection is on, even if
+        // an exemption cache still lists them (brief §10).
+        sensitiveProtectionActive && pkg in PlanEngine.SENSITIVE_BLOCKED_PACKAGES -> FocusDisplay.LOCK_SCREEN
         exempt -> FocusDisplay.NORMAL
         strictPhoneLockActive -> FocusDisplay.LOCK_SCREEN
         phoneLockActive || pkg in blockedPackages -> FocusDisplay.OVERLAY
@@ -85,6 +91,21 @@ data class ProtectionSnapshot(
 }
 
 object PlanEngine {
+    /**
+     * Packages blocked whenever sensitive protection is active (brief §10): the whole
+     * system Settings app, the whole Play Store, and package installers. Detection is
+     * package-name only because canRetrieveWindowContent stays false; this is
+     * best-effort, not OS-level enforcement (see docs/SECURITY.md).
+     */
+    val SENSITIVE_BLOCKED_PACKAGES = setOf(
+        "com.android.settings",
+        "com.android.vending",
+        "com.google.android.packageinstaller",
+        "com.android.packageinstaller",
+        "com.samsung.android.packageinstaller",
+        "com.miui.packageinstaller"
+    )
+
     fun evaluate(plans: List<Plan>, settings: ProtectionSettings, now: Instant,
                  timerRemainingMillis: Long = 0, clockSuspect: Boolean = false): ProtectionSnapshot {
         val today = now.atZone(PolicyClock.zone).toLocalDate()

@@ -126,6 +126,10 @@ class PolicyCoordinator(context: Context, private val wallMillis: () -> Long = S
         for (intent in intents) {
             resolveDefaultActivity(pm, intent)?.activityInfo?.packageName?.let(packages::add)
         }
+        // Settings stays in this set so the app-picker never offers it as a blockable
+        // app. It is NOT unconditionally exempt: FocusAccessibilityService only treats
+        // it as exempt while sensitive protection is off (brief §10 blocks Settings
+        // during a strict plan, a running timer, or global lock hours).
         packages.add("com.android.settings")
         packages.add("android")
         packages.add("com.android.systemui")
