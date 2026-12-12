@@ -13,9 +13,11 @@ android {
         applicationId = "io.github.justinstar_py.focus"
         minSdk = 29
         targetSdk = 36
-        versionCode = 14
-        versionName = "0.3.4-beta"
+        versionCode = 15
+        versionName = "0.3.5-beta"
     }
+
+    testOptions { unitTests.isIncludeAndroidResources = true }
 
     androidResources {
         localeFilters += listOf("fa", "en")

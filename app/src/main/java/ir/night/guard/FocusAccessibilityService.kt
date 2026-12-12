@@ -95,13 +95,12 @@ class FocusAccessibilityService : AccessibilityService() {
                 return@Runnable
             }
             val snapshot = controller.snapshot(persistClock = false)
-            val strictSession = controller.isKioskActive(snapshot) && controller.store.strictMode
+            val strictSession = snapshot.strictPhoneLockActive
             val now = SystemClock.elapsedRealtime()
             val decidingPkg = resolveDecidingPackage(strictSession, afterWake = wakeRelockPending)
             val currentExempt = isExemptWindow(
                 decidingPackage = decidingPkg,
-                strictSession = strictSession,
-                afterWake = wakeRelockPending
+                strictSession = strictSession
             )
             if (!strictSession || currentExempt) {
                 Log.d(TAG, "lockRetry stopped: strict=$strictSession exempt=$currentExempt deciding=$decidingPkg")
@@ -111,11 +110,11 @@ class FocusAccessibilityService : AccessibilityService() {
             }
             if (lockRetryCount >= MAX_LOCK_RETRIES) {
                 Log.w(TAG, "lockRetry exhausted ($MAX_LOCK_RETRIES); keeping cover-first overlay active")
-                showOverlay()
+                showOverlay(snapshot.release(decidingPkg))
                 return@Runnable
             }
             lockRetryCount += 1
-            showOverlay()
+            showOverlay(snapshot.release(decidingPkg))
             lastLockAttempt = now
             val sent = runCatching { performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN) }.getOrElse { t ->
                 Log.e(TAG, "performGlobalAction threw on retry #$lockRetryCount", t)
@@ -180,7 +179,7 @@ class FocusAccessibilityService : AccessibilityService() {
     private fun effectiveExemptions(): Set<String> {
         val cached = exemptions
         if (cached.isNotEmpty()) return cached
-        return setOf("android", SYSTEM_UI_PACKAGE, packageName)
+        return setOf("android", SYSTEM_UI_PACKAGE, "com.android.settings", packageName)
     }
 
     /**
@@ -199,17 +198,16 @@ class FocusAccessibilityService : AccessibilityService() {
         return lastRealAppPackage ?: if (strictSession) null else fg
     }
 
-    private fun isExemptWindow(decidingPackage: String?, strictSession: Boolean, afterWake: Boolean): Boolean {
+    private fun isExemptWindow(decidingPackage: String?, strictSession: Boolean): Boolean {
         val currentExemptions = effectiveExemptions()
-        val canRelockOwnScreen = (afterWake || wakeRelockPending) && strictSession && decidingPackage == packageName
+        if (decidingPackage == packageName) return true
         return if (strictSession) {
             // In strict mode: null (e.g. first wake after 23:00 start while screen was off) is NOT exempt.
             // Exempt only if the last real app (or fresh post-wake real app) is explicitly exempt
             // (dialer, SMS, alarm, Settings safety hatch).
             decidingPackage != null &&
                 decidingPackage !in SYSTEM_CHROME_PACKAGES &&
-                decidingPackage in currentExemptions &&
-                !canRelockOwnScreen
+                decidingPackage in currentExemptions
         } else {
             // Non-strict mode: unknown package stays normal; a known blocked lastRealAppPackage
             // keeps its overlay even when SystemUI shade opens/closes over it.
@@ -337,17 +335,16 @@ class FocusAccessibilityService : AccessibilityService() {
         try {
             if (GuardRuntime.focusService !== this) return
             val snapshot = controller.snapshot(persistClock = false)
-            val session = controller.isKioskActive(snapshot)
-            val strictSession = session && controller.store.strictMode
+            val session = snapshot.phoneLockActive
+            val strictSession = snapshot.strictPhoneLockActive
             val now = SystemClock.elapsedRealtime()
             val decidingPkg = resolveDecidingPackage(strictSession, afterWake)
-            val selectedBlocked = controller.store.armed && snapshot.has(NativePolicy.BLOCK_SELECTED) &&
-                decidingPkg != null && decidingPkg in controller.store.selectedPackages
+            val selectedBlocked = decidingPkg in snapshot.blockedPackages
             val locked = getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != false
             val interactive = getSystemService(PowerManager::class.java)?.isInteractive == true
             val callActive = isTelephonyCallActive()
 
-            scheduleVisibleBoundary(if (interactive) PolicyScheduler.nextBoundaryMillis(snapshot, controller.store) else null)
+            scheduleVisibleBoundary(if (interactive) snapshot.nextBoundary?.toEpochMilli() else null)
             GuardRuntime.mainHandler.removeCallbacks(callCheck)
             if (interactive && !locked && callActive && (session || selectedBlocked)) {
                 // A call can end without changing the foreground window.
@@ -364,15 +361,9 @@ class FocusAccessibilityService : AccessibilityService() {
 
             val exempt = isExemptWindow(
                 decidingPackage = decidingPkg,
-                strictSession = strictSession,
-                afterWake = afterWake
+                strictSession = strictSession
             )
-            val display = NativePolicy.focusDisplay(
-                focusSession = session,
-                strictMode = controller.store.strictMode,
-                selectedAppBlocked = selectedBlocked,
-                exemptWindow = exempt
-            )
+            val display = snapshot.display(decidingPkg, exempt)
             Log.d(
                 TAG,
                 "refresh: display=$display session=$session strict=$strictSession selectedBlocked=$selectedBlocked " +
@@ -380,21 +371,21 @@ class FocusAccessibilityService : AccessibilityService() {
                     "afterWake=$afterWake wakePending=$wakeRelockPending trigger=$wakeTriggerSource"
             )
             when (display) {
-                NativePolicy.FocusDisplay.NORMAL -> {
+                FocusDisplay.NORMAL -> {
                     // Removal rule: exempt app came forward or session ended -> remove overlay and stop retries.
                     wakeRelockPending = false
                     cancelLockRetries()
                     removeOverlay()
                 }
-                NativePolicy.FocusDisplay.OVERLAY -> {
+                FocusDisplay.OVERLAY -> {
                     wakeRelockPending = false
                     cancelLockRetries()
-                    showOverlay()
+                    showOverlay(snapshot.release(decidingPkg))
                 }
-                NativePolicy.FocusDisplay.LOCK_SCREEN -> {
+                FocusDisplay.LOCK_SCREEN -> {
                     // Cover-first: block touches immediately; keep overlay up until ACTION_SCREEN_OFF
                     // (or until NORMAL/callActive removes it).
-                    showOverlay()
+                    showOverlay(snapshot.release(decidingPkg))
                     val elapsedSinceLast = now - lastLockAttempt
                     if (elapsedSinceLast >= LOCK_MIN_GAP_MS) {
                         lastLockAttempt = now
@@ -431,7 +422,12 @@ class FocusAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun showOverlay() {
+    private var overlayMessage: TextView? = null
+
+    private fun showOverlay(until: java.time.Instant?) {
+        val message = until?.let { "این برنامه تا ساعت ${clock(it)} محدود است." }
+            ?: "این برنامه در زمان تمرکز محدود است."
+        overlayMessage?.text = message
         if (overlay != null || windows == null) return
         val content = LinearLayout(this).apply {
             layoutDirection = View.LAYOUT_DIRECTION_RTL
@@ -447,11 +443,16 @@ class FocusAccessibilityService : AccessibilityService() {
                 setTextColor(Color.WHITE)
             })
             addView(TextView(context).apply {
-                text = "این برنامه در زمان تمرکز محدود است."
+                overlayMessage = this
+                text = message
                 textSize = 16f
                 gravity = Gravity.CENTER
                 setTextColor(Color.rgb(190, 204, 221))
                 setPadding(0, 12, 0, 28)
+            })
+            addView(Button(context).apply {
+                text = "خانه"
+                setOnClickListener { performGlobalAction(GLOBAL_ACTION_HOME) }
             })
             addView(Button(context).apply {
                 text = "بازکردن هایپر فوکوس"
@@ -492,6 +493,7 @@ class FocusAccessibilityService : AccessibilityService() {
 
     private fun removeOverlay() {
         val content = overlay ?: return
+        overlayMessage = null
         overlay = null
         runCatching { windows?.removeViewImmediate(content) }
             .onSuccess { Log.d(TAG, "Overlay removed") }
@@ -516,7 +518,7 @@ class FocusAccessibilityService : AccessibilityService() {
                 if (GuardRuntime.focusService == null) {
                     // Symmetric policy: Zen is decoupled from AccessibilityService liveness;
                     // only disable MessageQuietMode if no strict session is active.
-                    val strictActive = controller.isStrictFocus(controller.snapshot(persistClock = false))
+                    val strictActive = controller.snapshot().strictFocusActive
                     if (!strictActive) {
                         MessageQuietMode.reconcile(app, controller.store, strictFocus = false)
                     } else {

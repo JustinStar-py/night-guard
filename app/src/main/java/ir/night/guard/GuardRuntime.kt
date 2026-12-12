@@ -29,17 +29,10 @@ object GuardRuntime {
 
     val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
 
-    /** Serializes SharedPreferences, PackageManager, and PBKDF2 work off the UI thread. */
+    /** Serializes SharedPreferences, and PackageManager work off the UI thread. */
     val policyExecutor: ExecutorService by lazy {
         Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "guard-policy").apply { isDaemon = true }
-        }
-    }
-
-    /** Isolates slow network or Private DNS calls so they never block local policy transitions. */
-    val networkExecutor: ExecutorService by lazy {
-        Executors.newSingleThreadExecutor { runnable ->
-            Thread(runnable, "guard-network").apply { isDaemon = true }
         }
     }
 

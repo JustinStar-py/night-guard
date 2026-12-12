@@ -24,87 +24,90 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [29, 35], manifest = Config.NONE)
 class StrictModeTest {
-    @Test
-    fun clearingBothCacheDirectoriesPreservesProtectionAndRecovery() {
-        val app = RuntimeEnvironment.getApplication()
-        val store = GuardStore(app)
-        store.armed = true
-        store.selectedPackages = setOf("example.reader")
-        store.startGrace(100000L)
-        val secret = "local-regression-credential".toCharArray()
-        SecretStore(app).configure(secret, null)
+    private val app get() = RuntimeEnvironment.getApplication()
+    private val prefs get() = app.createDeviceProtectedStorageContext()
+        .getSharedPreferences("policy_metadata", Context.MODE_PRIVATE)
 
+    @Test fun clearingBothCacheDirectoriesPreservesPlansAndSettings() {
+        val repo = GuardStore(app).repository
+        val plan = Plan("books", "کتاب", PlanType.APP_LOCK, packages = setOf("example.reader"))
+        repo.save(listOf(plan))
+        repo.save(ProtectionSettings(true, rejectCalls = true, muteMessages = true))
         for (dir in listOf(app.cacheDir, app.createDeviceProtectedStorageContext().cacheDir)) {
             dir.resolve("temporary").writeText("cache")
             dir.listFiles()!!.forEach { assertTrue(it.deleteRecursively()) }
         }
-
-        val reopened = GuardStore(app)
-        assertTrue(reopened.armed)
-        assertEquals(setOf("example.reader"), reopened.selectedPackages)
-        assertTrue(reopened.everUsedRecovery)
-        assertEquals(100000L + NativePolicy.GRACE_DURATION_SECONDS, reopened.graceEndSeconds)
-        assertTrue(SecretStore(app).verify(secret))
+        val reopened = GuardStore(app).repository
+        assertEquals(listOf(plan), reopened.plans)
+        assertEquals(repo.settings, reopened.settings)
     }
 
-    @Test
-    fun strictSettingsPersistIndependentlyOfNightSchedule() {
-        val app = RuntimeEnvironment.getApplication()
-        val store = GuardStore(app)
-        store.strictMode = true
-        store.rejectCalls = true
-        store.muteMessages = true
-
-        val reopened = GuardStore(app)
-        assertFalse(reopened.armed)
-        assertTrue(reopened.strictMode)
-        assertTrue(reopened.rejectCalls)
-        assertTrue(reopened.muteMessages)
+    @Test fun migrationIsIdempotentAndDoesNotIncreaseRestrictions() {
+        prefs.edit().putBoolean("armed", true).putBoolean("strict_screen_lock", false)
+            .putStringSet("selected", setOf("example.reader")).putLong("prayer_noon", 42).commit()
+        val repo = GuardStore(app).repository
+        assertEquals(2, repo.plans.size)
+        assertTrue(repo.settings.masterEnabled)
+        assertFalse(repo.plans.first().strict)
+        assertFalse(repo.plans.last().enabled)
+        assertEquals(setOf("example.reader"), repo.plans.last().packages)
+        assertFalse(prefs.contains("prayer_noon"))
+        assertEquals(repo.plans, GuardStore(app).repository.plans)
     }
 
-    @Test
-    fun wallClockChangesAndProcessRestartPreserveSessionDuration() {
-        val app = RuntimeEnvironment.getApplication()
+    @Test fun migrationPreservesPause() {
+        prefs.edit().putBoolean("armed", true).putLong("grace_end_sec", Long.MAX_VALUE).commit()
+        assertFalse(GuardStore(app).repository.settings.masterEnabled)
+    }
+
+    @Test fun wallClockChangesAndProcessRestartPreserveDuration() {
         Settings.Global.putInt(app.contentResolver, Settings.Global.BOOT_COUNT, 7)
         val store = GuardStore(app)
-        store.startTestLock(10_000, 60)
+        store.startTimer(10_000, 60)
         ShadowSystemClock.advanceBy(Duration.ofSeconds(20))
-        assertEquals(20_040L, GuardStore(app).sessionEndSeconds(20_000_000L, persist = true))
-        assertEquals(5_040L, store.sessionEndSeconds(5_000_000L, persist = true))
+        assertEquals(40000L, GuardStore(app).resolveTimerRemaining(20_000_000L, true))
+        assertEquals(40000L, store.resolveTimerRemaining(5_000_000L, true))
         ShadowSystemClock.advanceBy(Duration.ofSeconds(40))
-        assertEquals(5_040L, store.sessionEndSeconds(5_040_000L))
+        assertEquals(0L, store.resolveTimerRemaining(5_040_000L, true))
+        assertFalse(prefs.contains("test_lock_end_sec"))
     }
 
-    @Test
-    fun legacyAndRebootedSessionsKeepOnlyTheirRemainingTime() {
-        val app = RuntimeEnvironment.getApplication()
+    @Test fun legacyAndRebootedTimersKeepOnlyRemainingTime() {
         Settings.Global.putInt(app.contentResolver, Settings.Global.BOOT_COUNT, 3)
-        val prefs = app.createDeviceProtectedStorageContext().getSharedPreferences("policy_metadata", Context.MODE_PRIVATE)
         prefs.edit().putLong("test_lock_end_sec", 10_060L).commit()
         val store = GuardStore(app)
-        assertEquals(10_060L, store.sessionEndSeconds(10_020_000L, persist = true))
-        assertEquals(5_040L, store.sessionEndSeconds(5_000_000L, persist = true))
+        assertEquals(40000L, store.resolveTimerRemaining(10_020_000L, true))
+        assertEquals(40000L, store.resolveTimerRemaining(5_000_000L, true))
         Settings.Global.putInt(app.contentResolver, Settings.Global.BOOT_COUNT, 4)
         val restarted = GuardStore(app)
-        assertEquals(5_040L, restarted.sessionEndSeconds(5_030_000L, persist = true))
-        assertEquals(10_010L, restarted.sessionEndSeconds(10_000_000L))
-        restarted.clearTestLock()
-        assertEquals(0L, restarted.sessionEndSeconds(12_000_000L))
+        assertEquals(10000L, restarted.resolveTimerRemaining(5_030_000L, true))
+        assertEquals(10000L, restarted.resolveTimerRemaining(10_000_000L))
     }
 
-    @Test
-    fun strictSessionRequiresTrustedCodeEvenWhenNightScheduleIsOff() {
-        val app = RuntimeEnvironment.getApplication()
+    @Test fun secondTimerAndProtectionChangesAreRejected() {
         val controller = PolicyCoordinator(app)
-        controller.store.strictMode = true
-        controller.startTestLock(1)
-        assertThrows(IllegalStateException::class.java) { controller.stopTestLock() }
-        val code = "correct-local-code".toCharArray()
-        SecretStore(app).configure(code, null)
-        assertThrows(IllegalStateException::class.java) { controller.stopTestLock("incorrect".toCharArray()) }
-        assertTrue(controller.snapshot().has(NativePolicy.TEST_LOCK))
-        assertFalse(controller.stopTestLock(code).has(NativePolicy.TEST_LOCK))
-        assertFalse(controller.store.everUsedRecovery)
+        controller.startTimer(1)
+        assertThrows(IllegalStateException::class.java) { controller.startTimer(1) }
+        assertThrows(IllegalStateException::class.java) { controller.savePlan(Plan("id", "نام")) }
+        assertTrue(controller.snapshot().strictPhoneLockActive)
+    }
+
+    @Test fun staleEditorCannotCommitInsideGuard() {
+        var now = System.currentTimeMillis()
+        val controller = PolicyCoordinator(app) { now }
+        val t = controller.snapshot().now.atZone(PolicyClock.zone).toLocalTime()
+        val plan = Plan("id", "نام", startTime = t.plusMinutes(32), endTime = t.plusMinutes(50))
+        controller.savePlan(plan)
+        controller.updateSettings(ProtectionSettings(true), ProtectionSettings())
+        assertTrue(controller.snapshot().canEditPlan(plan.id))
+        now += 180_000
+        assertEquals(PlanState.GUARD, controller.snapshot().planStates[plan.id])
+        ShadowSystemClock.advanceBy(Duration.ofMinutes(3))
+        assertThrows(IllegalStateException::class.java) { controller.savePlan(plan.copy(enabled = false), plan) }
+        assertThrows(IllegalStateException::class.java) { controller.deletePlan(plan) }
+        assertThrows(IllegalStateException::class.java) {
+            controller.updateSettings(ProtectionSettings(), ProtectionSettings(true))
+        }
     }
 
     @Test
@@ -112,7 +115,7 @@ class StrictModeTest {
         val service = Robolectric.buildService(FocusAccessibilityService::class.java).create().get()
         Settings.Global.putInt(service.contentResolver, Settings.Global.BOOT_COUNT, 1)
         val store = GuardRuntime.coordinator(service).store
-        store.startTestLock(System.currentTimeMillis() / 1000L, 60L)
+        store.startTimer(System.currentTimeMillis() / 1000L, 60L)
         val audio = service.getSystemService(AudioManager::class.java)!!
         val windows = Shadow.extract<ShadowWindowManagerImpl>(service.getSystemService(WindowManager::class.java))
         val main = shadowOf(Looper.getMainLooper())
@@ -142,14 +145,36 @@ class StrictModeTest {
         }
     }
 
-    @Test
-    fun inactiveNightScheduleDoesNotAllowDisablingStrictModeAfterNoonWindow() {
-        val controller = PolicyCoordinator(RuntimeEnvironment.getApplication())
-        controller.setStrictMode(true)
-        controller.store.savePrayerTime(PrayerClock.nowInTehran().toLocalDate().toString(),
-            System.currentTimeMillis() / 1000L - 1800L, PrayerClock.SOURCE_ONLINE)
-        assertThrows(IllegalStateException::class.java) { controller.setStrictMode(false) }
-        assertTrue(controller.store.strictMode)
+    @Test fun clockJumpPreservesRunningPlanAndRecoversLocally() {
+        var now = java.time.ZonedDateTime.of(2026, 12, 12, 19, 0, 0, 0, PolicyClock.zone)
+            .toInstant().toEpochMilli()
+        val controller = PolicyCoordinator(app) { now }
+        controller.savePlan(Plan("id", "نام", startTime = java.time.LocalTime.of(18, 0),
+            endTime = java.time.LocalTime.of(19, 30)))
+        controller.updateSettings(ProtectionSettings(true), ProtectionSettings())
+        now += 3600000
+        val shifted = controller.snapshot()
+        assertTrue(shifted.clockSuspect)
+        assertTrue(shifted.phoneLockActive)
+        assertEquals(now + 1800000, shifted.nextBoundary!!.toEpochMilli())
+        ShadowSystemClock.advanceBy(Duration.ofHours(1))
+        now += 3600000
+        val recovered = controller.snapshot()
+        assertFalse(recovered.clockSuspect)
+        assertFalse(recovered.phoneLockActive)
+    }
+
+    @Test fun freshInstallAndZoneChangeDoNotActivateProtection() {
+        val controller = PolicyCoordinator(app)
+        val previous = java.util.TimeZone.getDefault()
+        try {
+            assertTrue(controller.plans.isEmpty())
+            assertFalse(controller.snapshot(true).settings.masterEnabled)
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("Europe/London"))
+            assertFalse(controller.snapshot(true).clockSuspect)
+        } finally {
+            java.util.TimeZone.setDefault(previous)
+        }
     }
 
     @Test

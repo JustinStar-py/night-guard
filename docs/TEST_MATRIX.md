@@ -1,16 +1,18 @@
-# Device validation
+# Device validation for 0.3.5-beta
 
-Run on POCO C75 with HyperOS 3 and on stock Android where available.
+Run on POCO C75 with HyperOS 3 and stock Android, including Android 16. These checks require devices.
 
 | Scenario | Expected behavior |
 | --- | --- |
-| Start a one-minute session in regular mode, use Home or Recents and reopen a nonexempt app | Focus view covers the app again until the timer ends. |
-| Open Phone, Clock, Android Settings and the emergency screen | These stay accessible with a session in progress. |
-| Start a strict session, turn the screen off and unlock | The screen locks again after successful unlock. Keyguard and emergency actions remain accessible. |
-| Ring the phone without call rejection | Focus does not lock the screen while the phone rings or is in a call. |
-| Enable call rejection, test with a saved and an unsaved visible number | Eligible calls are rejected during strict focus. Saved contacts are eligible only with contacts permission. |
-| Enable message quieting and send an SMS | During strict focus, the message arrives with no message notification sound where the DND policy applies. Check that the alarm and nonrejected call still ring, and that alerts return at session end. |
-| Restart the phone during a session, then complete first unlock | The app restores timing and the focus screen once Android has rebound the enabled service. |
-| Turn off accessibility during a session | The overlay is removed and automated rejection stops. |
-| Finish a scheduled or timed session | Overlay and automatic message quieting are removed without extending the session. |
-| Change a protected setting outside the noon window while night protection is armed | The change is rejected. |
+| Upgrade with active timer, selected system apps, disabled strict setting | Remaining time survives. Daily night plan retains the setting. Selections migrate once into a disabled plan. |
+| Upgrade during a temporary pause or with master off | No immediate scheduled lock. Opening the app explains migration. |
+| Saturday 23:00–05:00 with 30 minute guard | At 22:30 stale edits fail. At 23:00 focus begins. Sunday 05:00 releases. |
+| Two overlapping plans share one app | Overlay shows the end of the combined interval. Other apps remain usable under strict app-only focus. |
+| Start timer with master off, change wall clock, reboot | No replacement or in-app cancellation. Verify elapsed time and recovery. |
+| Change timezone or send system time change via system settings | Timezone alone causes no alert. TIME_SET recalculates alarms without ending active intervals early. |
+| Unlock, use Home, Recents and Back gesture | Prompt relock on nonessential apps in strict phone focus. Internal settings, keyguard, dialer, SMS and alarms remain accessible. Back on focus does not change policy. |
+| Receive call and end it | No screen lock while ringing or connected. Protection resumes afterwards. Check optional rejection with saved and unknown numbers. |
+| Delete or disable the message rule, then reconcile during strict focus | Rule recreated. Messages arrive quietly. Calls and alarms remain allowed. Quieting ends after last strict plan. |
+| Disconnect accessibility during focus | Real connection state shown and heartbeat warning when delivered. Check 15 minute active and 30 minute standby requests. |
+| Deny exact alarms or notification permission | Readiness indicates missing access. Verify fallback alarm and visible boundary. |
+| Light, dark, large fonts, TalkBack, reduced motion and hundreds of plans | Check readability, touch targets, launch time, list and app picker scrolling, and Persian, Arabic and Latin digit entry. |

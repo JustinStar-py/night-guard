@@ -18,9 +18,6 @@ class BootAndAlarmReceiver : BroadcastReceiver() {
                 Log.i(TAG, "Received broadcast: $action")
                 GuardRuntime.logLastProcessExit(appContext)
                 val controller = GuardRuntime.coordinator(appContext)
-                if (action == Intent.ACTION_TIMEZONE_CHANGED) {
-                    controller.store.onTimezoneChanged()
-                }
                 if (action == GuardHeartbeat.ACTION) {
                     GuardHeartbeat.onHeartbeatFired(appContext, controller)
                     reconciled = true
@@ -29,18 +26,6 @@ class BootAndAlarmReceiver : BroadcastReceiver() {
                 val forceApply = action in FORCE_APPLY_ACTIONS
                 controller.reconcile("boot-or-alarm:$action", forceApply = forceApply)
                 reconciled = true
-                if (shouldRefreshPrayer(appContext, action)) {
-                    GuardRuntime.networkExecutor.execute {
-                        runCatching {
-                            if (PrayerClock.refreshOnline(controller.store)) {
-                                GuardRuntime.policyExecutor.execute {
-                                    runCatching { controller.reconcile("prayer-refresh") }
-                                        .onFailure { Log.e(TAG, "Post-prayer reconcile failed", it) }
-                                }
-                            }
-                        }.onFailure { Log.w(TAG, "Prayer refresh failed", it) }
-                    }
-                }
             } catch (t: Throwable) {
                 Log.e(TAG, "Reconciliation failed for $action", t)
                 runCatching { GuardStore(appContext).recordError("receiver:$action", t) }
@@ -48,21 +33,12 @@ class BootAndAlarmReceiver : BroadcastReceiver() {
                 // Guarantee the alarm chain never dies even if reconcile() threw before scheduling.
                 if (!reconciled) {
                     runCatching {
-                        val store = GuardStore(appContext)
-                        val needsAlarm = store.armed || store.sessionEndSeconds(System.currentTimeMillis(), persist = false) > 0L
-                        if (needsAlarm && !PolicyScheduler.hasPendingAlarm(appContext)) {
-                            PolicyScheduler.scheduleFallback(appContext)
-                        }
+                        PolicyScheduler.scheduleFallback(appContext)
                     }.onFailure { Log.e(TAG, "Fallback alarm arming failed", it) }
                 }
                 pending.finish()
             }
         }
-    }
-
-    private fun shouldRefreshPrayer(context: Context, action: String): Boolean {
-        if (!GuardRuntime.isUserUnlocked(context)) return false
-        return action == Intent.ACTION_BOOT_COMPLETED || action == PolicyScheduler.ACTION
     }
 
     companion object {

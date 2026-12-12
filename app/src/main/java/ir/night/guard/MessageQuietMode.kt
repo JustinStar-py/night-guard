@@ -20,7 +20,7 @@ object MessageQuietMode {
 
         // Decide from store + strictFocus snapshot so quiet mode stays consistent
         // across alarm boundaries (including turning OFF cleanly when a session ends).
-        val active = strictFocus && store.muteMessages
+        val active = strictFocus && store.repository.settings.muteMessages
         val storedId = store.messageRuleId
         val existingRule = storedId?.let { id -> runCatching { manager.getAutomaticZenRule(id) }.getOrNull() }
         val existing = if (existingRule != null && existingRule.isEnabled) storedId else null

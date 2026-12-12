@@ -6,7 +6,7 @@ import android.util.Log
 /**
  * Lightweight Application entry point.
  * Logs previous process exit reasons (API 30+) on startup for crash/kill triage;
- * policy reconciliation and prayer refresh still run lazily on demand.
+ * policy reconciliation still run lazily on demand.
  */
 class GuardApp : Application() {
     override fun onCreate() {

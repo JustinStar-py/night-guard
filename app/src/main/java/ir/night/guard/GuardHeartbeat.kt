@@ -34,19 +34,17 @@ object GuardHeartbeat {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-    fun sync(context: Context, snapshot: GuardSnapshot, store: GuardStore, kioskActive: Boolean) {
-        val shouldMonitor = kioskActive || store.armed
+    fun sync(context: Context, snapshot: ProtectionSnapshot) {
+        val shouldMonitor = snapshot.monitor
         if (!shouldMonitor) {
             cancel(context)
             cancelAlert(context)
             return
         }
-        val intervalMs = if (kioskActive) SESSION_INTERVAL_MS else ARMED_INTERVAL_MS
+        val intervalMs = if (snapshot.running) SESSION_INTERVAL_MS else ARMED_INTERVAL_MS
         scheduleNext(context, intervalMs)
 
-        // If protection is legitimately off (grace or settings-allowed window outside an active session),
-        // or if the accessibility service is alive, make sure no stale warning notification remains.
-        if (!shouldAlertWhenDead(snapshot, store, kioskActive) || GuardRuntime.focusService != null) {
+        if (GuardRuntime.focusService != null) {
             cancelAlert(context)
         }
     }
@@ -58,27 +56,18 @@ object GuardHeartbeat {
         Log.i(TAG, "Heartbeat fired: focusAlive=$focusAlive enabledInSettings=$enabledInSettings")
 
         val snapshot = controller.reconcile("heartbeat", forceApply = true)
-        val kioskActive = controller.isKioskActive(snapshot)
-        val expectProtection = shouldAlertWhenDead(snapshot, controller.store, kioskActive)
+        val expectProtection = snapshot.monitor
 
         if (expectProtection && (!focusAlive || !enabledInSettings)) {
             Log.w(
                 TAG,
                 "Heartbeat detected missing accessibility protection: focusAlive=$focusAlive " +
-                    "enabledInSettings=$enabledInSettings kiosk=$kioskActive armed=${controller.store.armed}"
+                    "enabledInSettings=$enabledInSettings active=${snapshot.running}"
             )
             postProtectionStoppedAlert(context, enabledInSettings)
         } else {
             cancelAlert(context)
         }
-    }
-
-    private fun shouldAlertWhenDead(snapshot: GuardSnapshot, store: GuardStore, kioskActive: Boolean): Boolean {
-        if (kioskActive) return true
-        if (!store.armed) return false
-        if (snapshot.has(NativePolicy.GRACE_ACTIVE)) return false
-        if (snapshot.has(NativePolicy.SETTINGS_ALLOWED)) return false
-        return true
     }
 
     private fun scheduleNext(context: Context, delayMs: Long) {

@@ -11,8 +11,8 @@ class FocusCallScreeningService : CallScreeningService() {
             val controller = GuardRuntime.coordinator(this)
             val snapshot = controller.snapshot(persistClock = false)
             // M1: decide from store + snapshot so call screening does not fail open if AccessibilityService died.
-            controller.store.rejectCalls &&
-                controller.isStrictFocus(snapshot) &&
+            snapshot.settings.rejectCalls &&
+                snapshot.strictFocusActive &&
                 !details.hasProperty(Call.Details.PROPERTY_NETWORK_IDENTIFIED_EMERGENCY_CALL)
         } catch (t: Throwable) {
             Log.e(TAG, "Call screening evaluation failed", t)
